@@ -77,6 +77,41 @@ public sealed class BrainArchiveTests : IDisposable
     }
 
     [Fact]
+    public void SavingOverOnlyDamagedCheckpointsWritesAFullOne()
+    {
+        var archive = new BrainArchive(root, id);
+        byte[] state = new byte[2000];
+        new Random(31).NextBytes(state);
+        archive.Save(state);
+        string damaged = archive.FileName(0, 1);
+        File.WriteAllBytes(damaged, File.ReadAllBytes(damaged)[..^7]);
+        Assert.Throws<InvalidDataException>(() => archive.Load());
+
+        var saved = archive.Save(state);
+        Assert.Equal(2, saved.Sequence);
+        Assert.Equal(0, saved.Basis);
+        Assert.True(state.AsSpan().SequenceEqual(new BrainArchive(root, id).Load(exact: true)!.Value.State));
+    }
+
+    [Fact]
+    public void ExactLoadTakesACheckpointPublishedJustBeforeItsMarker()
+    {
+        var archive = new BrainArchive(root, id);
+        archive.Save([4, 8, 15]);
+        string marker = Directory.GetFiles(root, "*.generation", SearchOption.AllDirectories).Single();
+        byte[] stale = File.ReadAllBytes(marker);
+        archive.Save([16, 23, 42]);
+        byte[] current = File.ReadAllBytes(marker);
+
+        File.WriteAllBytes(marker, stale);
+        Assert.Equal(new byte[] { 16, 23, 42 }, archive.Load(exact: true)!.Value.State);
+
+        File.WriteAllBytes(marker, current);
+        File.Delete(archive.FileName(0, 2));
+        Assert.Throws<InvalidDataException>(() => archive.Load(exact: true));
+    }
+
+    [Fact]
     public void UsesCompressedDeltasAndRecoversFromDamageWithoutCrossingTheResetBoundary()
     {
         var archive = new BrainArchive(root, id);

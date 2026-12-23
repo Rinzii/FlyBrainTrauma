@@ -325,6 +325,17 @@ def game_folders(steamapps: Path):
             yield common / directory
 
 
+def same_folder(first, second) -> bool:
+    try:
+        return os.path.samefile(first, second)
+    except (OSError, ValueError):
+        return False
+
+
+def within(path: Path, folder: Path) -> bool:
+    return any(same_folder(parent, folder) for parent in (path, *path.parents))
+
+
 def game_path(path: Path) -> Path:
     path = path.expanduser().resolve()
     if path.is_file() and path.name.casefold() in {
@@ -359,7 +370,7 @@ def discover(options, runtime, system: str) -> tuple[Path, bool]:
                 continue
             if found != system:
                 rejected.append(f"{game} ({found})")
-            else:
+            elif not any(same_folder(game, known) for known in matches):
                 matches[game] = dedicated
     if not matches:
         detected = "\nOther installations:\n" + "\n".join(rejected) if rejected else ""
@@ -664,7 +675,7 @@ def read_receipt(transaction: Path, game: Path, pending: bool = False) -> dict:
     receipt = json.loads(path.read_text(encoding="utf-8"))
     if (not isinstance(receipt, dict) or not isinstance(receipt.get("action"), str)
             or receipt.get("format") != 1 or receipt.get("id") != transaction.name
-            or receipt.get("game") != str(game)):
+            or not isinstance(receipt.get("game"), str) or not same_folder(receipt["game"], game)):
         raise InstallError(f"Invalid or unrelated backup record {path}")
     for key in ("before", "after"):
         files = receipt.get(key)
@@ -836,7 +847,7 @@ def apply(game: Path, source: Path, before: dict, desired: dict, label: str, dry
 def switch(game: Path, root: Path, build: dict, expected: dict, options) -> None:
     store = game / STORE
     mods = game / "LocalMods"
-    if game.is_relative_to(root) or root.is_relative_to(mods) or root.is_relative_to(store):
+    if within(game, root) or within(root, mods) or within(root, store):
         raise InstallError("Extract the package outside LocalMods and installer backups.")
     plain(store, optional=True)
     plain(mods, optional=True)

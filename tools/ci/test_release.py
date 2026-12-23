@@ -27,6 +27,12 @@ class SourceTests(unittest.TestCase):
         self.assertIn("v0.10.0.." + "a" * 64, git.call_args.args)
         self.assertIn("Combine crew HUD and server", body)
 
+    def test_previous_release_orders_revisions_by_number(self):
+        tags = b"v0.1.6\nv0.1.7\nv0.1.7+rev.1\nv0.1.7+rev.10\nv0.1.7+rev.9\n"
+        for version, baseline in (("0.1.8", "v0.1.7+rev.10"), ("0.1.7", "v0.1.6")):
+            with self.subTest(version=version), patch.object(release, "git", side_effect=[b"false", tags, b""]):
+                self.assertIn(f"Since {baseline}\n", release.changes(version, "a" * 64, False))
+
     def test_private_and_generated_files_excluded(self):
         for name in (".private/log.md", "plugin/Server/obj/Release/Generated.cs", "tools/bench/crew/CrewProbe.cs",
                      "game/Barotrauma.dll", "engine/src/.cache/scratch.cpp", "tools/install/bin/install.sh",

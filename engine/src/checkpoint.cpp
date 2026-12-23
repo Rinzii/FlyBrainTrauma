@@ -263,6 +263,14 @@ namespace fbt
                 }
             }
 
+            for (std::size_t slot = active; slot < net.m_blocks.size() * Network::width; ++slot)
+            {
+                for (const auto &delay: net.m_blocks[slot / Network::width].delay)
+                {
+                    require(delay[slot % Network::width] == 0.0f);
+                }
+            }
+
             std::ranges::sort(order);
             require(std::adjacent_find(order.begin(), order.end()) == order.end());
             const auto lit = in.count(graph.neuron_count);

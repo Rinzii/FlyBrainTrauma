@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <semaphore>
 #include <stdexcept>
 #include <string>
@@ -59,6 +60,7 @@ namespace fbt::gpu
 
         struct Resources
         {
+            std::mutex guard;
             NS::SharedPtr<MTL::ResidencySet> set;
             std::atomic<std::uint64_t> bytes = 0;
         };
@@ -125,10 +127,15 @@ namespace fbt::gpu
                     throw std::bad_alloc();
                 }
 
-                m_resources->set->addAllocation(buffer.get());
+                {
+                    std::lock_guard lock(m_resources->guard);
+                    m_resources->set->addAllocation(buffer.get());
+                }
+
                 m_resources->bytes.fetch_add(buffer->allocatedSize());
                 auto release = [resources = m_resources, buffer](void *)
                 {
+                    std::lock_guard lock(resources->guard);
                     resources->set->removeAllocation(buffer.get());
                     resources->set->commit();
                     resources->bytes.fetch_sub(buffer->allocatedSize());
@@ -149,7 +156,11 @@ namespace fbt::gpu
             void execute(const Circuit *graph, const Buffer &inputs, const Buffer &outputs, const Circuit &layout, fbt_device &reading) override
             {
                 auto pool = take(NS::AutoreleasePool::alloc()->init());
-                m_resources->set->commit();
+                {
+                    std::lock_guard lock(m_resources->guard);
+                    m_resources->set->commit();
+                }
+
                 m_allocator->reset();
                 m_command->beginCommandBuffer(m_allocator.get());
                 auto *encoder = m_command->computeCommandEncoder();

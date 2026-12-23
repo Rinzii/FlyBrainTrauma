@@ -118,8 +118,23 @@ internal sealed partial class CrewBrain : IDisposable
         fly      = FlyCrewController.For(crewmate, () => walking, index, regional);
         bot      = crewmate;
         crewmate.SetAI(fly);
+        CarryOrders(crewmate, fly);
         fly.Sync();
         log($"{crewmate.Name} now has a fly brain");
+    }
+
+    private static void CarryOrders(AICharacter crewmate, HumanAIController controller)
+    {
+        if (crewmate.CurrentOrders is not { } orders)
+        {
+            return;
+        }
+
+        controller.ObjectiveManager.CurrentOrders.Clear();
+        foreach (Order order in orders.ToArray())
+        {
+            controller.SetOrder(order, speak: false);
+        }
     }
 
     public void Reset()
@@ -209,15 +224,9 @@ internal sealed partial class CrewBrain : IDisposable
                 released.AnimController.TargetMovement = Vector2.Zero;
                 released.SetAI(original);
 
-                if (original is HumanAIController human && !released.IsDead && !released.IsPlayer && released.CurrentOrders is { } orders)
+                if (original is HumanAIController human && !released.IsDead && !released.IsPlayer && released.CurrentOrders != null)
                 {
-                    human.ObjectiveManager.CurrentOrders.Clear();
-
-                    foreach (Order order in orders.ToArray())
-                    {
-                        human.SetOrder(order, speak: false);
-                    }
-
+                    CarryOrders(released, human);
                     FlyCrewController.Announce(released);
                 }
             }

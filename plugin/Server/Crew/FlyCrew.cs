@@ -96,6 +96,7 @@ internal sealed partial class FlyCrew : IDisposable
 
     public void Persist(AICharacter? bot, string operation)
     {
+        var refused = new List<string>();
         foreach (var (target, brain) in brains)
         {
             if (bot != null && target != bot)
@@ -103,14 +104,26 @@ internal sealed partial class FlyCrew : IDisposable
                 continue;
             }
 
-            if (operation is "load" or "import")
+            try
             {
-                brain.History.Load(import: operation == "import");
+                if (operation is "load" or "import")
+                {
+                    brain.History.Load(import: operation == "import");
+                }
+                else
+                {
+                    brain.History.Save(export: operation == "export");
+                }
             }
-            else
+            catch (Exception error)
             {
-                brain.History.Save(export: operation == "export");
+                refused.Add($"{target.Name}: {error.Message}");
             }
+        }
+
+        if (refused.Count != 0)
+        {
+            throw new InvalidOperationException(string.Join(", ", refused));
         }
     }
 

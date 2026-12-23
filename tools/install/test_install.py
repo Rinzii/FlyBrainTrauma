@@ -271,6 +271,18 @@ class InstallerTests(unittest.TestCase):
         with self.assertRaises(install.InstallError):
             self.invoke("--steam-root", str(steam), "--dry-run")
 
+    def respell(self, path: Path) -> Path:
+        other = path.with_name(path.name.swapcase())
+        if not other.exists():
+            self.skipTest("Requires a case-insensitive file system")
+        return other
+
+    def test_discovery_counts_a_library_spelled_two_ways_once(self):
+        steam = self.temp / "Steam"
+        make_game(steam / "steamapps/common/Barotrauma", self.platform)
+        put(steam / "steamapps/libraryfolders.vdf", '"LibraryFolders" { "0" ' + json.dumps(str(steam)) + " }")
+        self.assertIn("Dry run", self.invoke("--steam-root", str(self.respell(steam)), "--dry-run"))
+
     def test_manifest_custom_install_name_duplicate_detection_and_override(self):
         steamapps = self.temp / "Steam/steamapps"
         first = steamapps / "common/Alternate Barotrauma"
@@ -649,6 +661,38 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(config, (self.game / install.CONFIG).read_bytes())
         self.assertIn("No interrupted", self.invoke(*self.game_args, "--recover"))
 
+    def test_backups_belong_to_the_folder_however_its_path_is_spelled(self):
+        self.old_mods()
+        before = install.hashes(self.mods)
+        respelled = ("--game-dir", str(self.respell(self.game)))
+        self.invoke(*self.game_args)
+        self.assertIn("before install", self.invoke(*respelled, "--list-backups"))
+        self.invoke(*respelled, "--rollback")
+        self.assertEqual(before, install.hashes(self.mods))
+
+        with patch.object(install, "verify_snapshot", side_effect=[None, None, OSError("lost power")]), \
+                patch.object(install, "recover", side_effect=OSError("offline")):
+            with self.assertRaisesRegex(install.InstallError, "--recover"):
+                self.invoke(*self.game_args)
+        self.assertNotEqual(before, install.hashes(self.mods))
+        self.invoke(*respelled, "--recover")
+        self.assertEqual(before, install.hashes(self.mods))
+
+    def test_backups_copied_to_another_game_are_refused(self):
+        self.invoke(*self.game_args)
+        copy = self.temp / "Copied game"
+        shutil.copytree(self.game, copy)
+        with self.assertRaisesRegex(install.InstallError, "unrelated"):
+            self.invoke("--game-dir", str(copy), "--rollback")
+
+    def test_package_inside_local_mods_is_refused_however_its_path_is_spelled(self):
+        self.mods.mkdir()
+        nested = self.mods / "Extracted"
+        self.root.rename(nested)
+        for game in (self.game, self.respell(self.game)):
+            with self.subTest(game=game.name), self.assertRaisesRegex(install.InstallError, "outside LocalMods"):
+                self.invoke("--game-dir", str(game), "--dry-run", root=nested)
+
     def test_exclusive_lock(self):
         with install.locked(self.store), self.assertRaises(install.InstallError):
             self.invoke(*self.game_args)
@@ -690,6 +734,29 @@ class InstallerTests(unittest.TestCase):
     def test_powershell_launcher(self):
         self.exercise_shell(["pwsh", "-NoProfile", "-NonInteractive", "-File", str(self.root / "Install.ps1")],
                             ["-GameDir", str(self.game)], "-DryRun", "-Rollback")
+
+    @unittest.skipUnless(shutil.which("pwsh"), "Requires PowerShell")
+    def test_powershell_launcher_accepts_the_options_the_installer_prints(self):
+        launcher = self.temp / "launcher"
+        launcher.mkdir()
+        shutil.copy2(self.root / "Install.ps1", launcher)
+        put(launcher / "install.py", "import json, sys\nprint(json.dumps(sys.argv[1:]))\n")
+        script = str(launcher / "Install.ps1")
+        shell = ["pwsh", "-NoProfile", "-NonInteractive"]
+        for options in (["--game-dir", "Game files", "--rollback", "20261223T1-ab"], ["--server-dir", "Game files", "--recover"],
+                        ["--steam-root", "Game files", "--server-only", "--dry-run"], ["--list-backups"], ["--verify-only"]):
+            quoted = " ".join(option if option.startswith("--") else f"'{option}'" for option in options)
+            for command in ([*shell, "-File", script, *options], [*shell, "-Command", f"& '{script}' {quoted}"]):
+                with self.subTest(command=command[3:]):
+                    completed = subprocess.run(command, text=True, capture_output=True, timeout=90)
+                    self.assertEqual(completed.returncode, 0, completed.stderr)
+                    self.assertEqual(json.loads(completed.stdout), options)
+
+        repeated = ["--steam-root", "first", "--steam-root", "second", "--rollback", "20261223T1-ab"]
+        completed = subprocess.run([*shell, "-Command", f"& '{script}' {' '.join(repeated)}"], text=True, capture_output=True, timeout=90)
+        self.assertEqual(json.loads(completed.stdout), repeated)
+        completed = subprocess.run([*shell, "-Command", f"& '{script}' -Rollback ''"], text=True, capture_output=True, timeout=90)
+        self.assertNotEqual(completed.returncode, 0, completed.stdout)
 
 
 if __name__ == "__main__":

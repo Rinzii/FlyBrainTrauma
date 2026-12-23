@@ -84,12 +84,13 @@ def main() -> int:
     chosen = max(CANDIDATES, key=score)
     holdout = sum(1 for seed in HOLDOUT_SEEDS if separates(*differences[seed][chosen]))
     mean_d_right = sum(differences[seed][chosen][0] for seed in SELECTION_SEEDS) / len(SELECTION_SEEDS)
+    
     # A right stimulus that drives the right cell harder is ipsilateral.
     mapping = "ipsilateral" if mean_d_right < 0 else "contralateral"
     verdict = "PASS" if holdout >= 8 else "FAIL"
     print(f"chosen {chosen} ({mapping}): separates on {holdout} of {len(HOLDOUT_SEEDS)} fresh seeds: {verdict}")
 
-    return 0
+    return 0 if verdict == "PASS" else 1
 
 
 if __name__ == "__main__":

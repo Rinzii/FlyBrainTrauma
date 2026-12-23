@@ -53,6 +53,22 @@ public sealed class BenchmarkTests(ITestOutputHelper log)
             Assert.True(original.AsSpan().SequenceEqual(after.Capture()));
         }
 
+        foreach (string setting in new[] { "FBT_METAL_THREADS", "FBT_HIP_THREADS" })
+        {
+            string? threads = Environment.GetEnvironmentVariable(setting);
+            try
+            {
+                Environment.SetEnvironmentVariable(setting, "128");
+                using var changed = BrainBatch.Load(Graph, settings);
+                using var stale = new LiveCalibration(changed, Graph, root, settings);
+                Assert.Contains("settings changed", stale.Status);
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(setting, threads);
+            }
+        }
+
         using var restored = BrainBatch.Load(Graph, settings);
         using var loaded = new LiveCalibration(restored, Graph, root, settings);
         Drain(loaded, 5);
@@ -63,6 +79,8 @@ public sealed class BenchmarkTests(ITestOutputHelper log)
         Drain(loaded, 5);
         Assert.Contains("cleared", loaded.Status);
         Assert.Contains("first", loaded.Command("apply", 5));
+        using var cleared = new LiveCalibration(restored, Graph, root, settings);
+        Assert.Equal("No benchmark saved.", cleared.Status);
     }
 
     [Fact]

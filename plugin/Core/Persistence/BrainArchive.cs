@@ -156,8 +156,7 @@ internal sealed class BrainArchive
         byte[] compressed = Compress(state);
         if (!export && !checkpoint && sequences.Length > 0 && (sequence - 1) % CheckpointEvery != 0)
         {
-            ArchiveEntry previous = Latest(epoch, sequences);
-            if (!previous.Recovered)
+            if (TryLatest(epoch, sequences) is { Recovered: false } previous)
             {
                 long reference = previous.Basis == 0 ? previous.Sequence : previous.Basis;
                 byte[] baseline = previous.Basis == 0 ? previous.State : Read(FileName(epoch, reference), epoch, reference, true).State;
@@ -256,7 +255,7 @@ internal sealed class BrainArchive
             long generation = BinaryPrimitives.ReadInt64LittleEndian(bytes);
             if (generation != epoch || sequences.Length == 0 || marker.Length == 24 &&
                 (BinaryPrimitives.ReadUInt64LittleEndian(bytes[16..]) != id.Seed ||
-                exact && BinaryPrimitives.ReadInt64LittleEndian(bytes[8..]) != sequences[0]))
+                exact && BinaryPrimitives.ReadInt64LittleEndian(bytes[8..]) > sequences[0]))
             {
                 throw new InvalidDataException("Expected checkpoint generation is missing");
             }
@@ -270,7 +269,10 @@ internal sealed class BrainArchive
         return exact ? Read(FileName(epoch, sequences[0]), epoch, sequences[0], false) : Latest(epoch, sequences);
     }
 
-    private ArchiveEntry Latest(long epoch, long[] sequences)
+    private ArchiveEntry Latest(long epoch, long[] sequences) =>
+        TryLatest(epoch, sequences) ?? throw new InvalidDataException("No intact checkpoint in this brain's current generation");
+
+    private ArchiveEntry? TryLatest(long epoch, long[] sequences)
     {
         foreach (long sequence in sequences)
         {
@@ -284,7 +286,7 @@ internal sealed class BrainArchive
             }
         }
 
-        throw new InvalidDataException("No intact checkpoint in this brain's current generation");
+        return null;
     }
 
     private ArchiveEntry Read(string path, long epoch, long sequence, bool full)

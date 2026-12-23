@@ -44,15 +44,16 @@ internal sealed class LiveCalibration : IDisposable
         machine = string.Join("|", AbiCheck.Run().Message, typeof(LiveCalibration).Module.ModuleVersionId,
             stats.GraphChecksum, stats.MotorMapHash, RuntimeInformation.OSDescription, RuntimeInformation.ProcessArchitecture,
             Environment.ProcessorCount, Environment.GetEnvironmentVariable("PROCESSOR_IDENTIFIER"), batch.Device.Name,
-            Environment.GetEnvironmentVariable("FBT_WORKERS"), Environment.GetEnvironmentVariable("FBT_GPU_THREADS"),
-            Environment.GetEnvironmentVariable("FBT_QUEUE_FRAMES"));
+            Environment.GetEnvironmentVariable("FBT_WORKERS"), Environment.GetEnvironmentVariable("FBT_METAL_THREADS"),
+            Environment.GetEnvironmentVariable("FBT_HIP_THREADS"), Environment.GetEnvironmentVariable("FBT_QUEUE_FRAMES"));
 
         try
         {
             if (!File.Exists(file)) return;
 
-            var profile = JsonSerializer.Deserialize<Calibration>(File.ReadAllBytes(file));
-            if (profile?.Fingerprint != Fingerprint || profile.Trials.Length == 0 ||
+            if (JsonSerializer.Deserialize<Calibration>(File.ReadAllBytes(file)) is not { } profile) return;
+
+            if (profile.Fingerprint != Fingerprint || profile.Trials.Length == 0 ||
                 profile.Trials.Any(t => t.Population < 1 || t.MeanMs <= 0 || !double.IsFinite(t.Score)))
             {
                 status = "Server or settings changed. Run fbt benchmark again.";

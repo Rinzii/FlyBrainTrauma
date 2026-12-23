@@ -1,18 +1,19 @@
 [CmdletBinding(PositionalBinding = $false)]
 param(
-    [Alias("-game-dir")] [ValidateNotNullOrEmpty()] [string] $GameDir,
-    [Alias("-server-dir")] [ValidateNotNullOrEmpty()] [string] $ServerDir,
-    [Alias("-steam-root")] [ValidateNotNullOrEmpty()] [string[]] $SteamRoot,
-    [Alias("-server-only")] [switch] $ServerOnly,
-    [Alias("-proton")] [switch] $Proton,
-    [Alias("-native")] [switch] $Native,
-    [Alias("-dry-run")] [switch] $DryRun,
-    [Alias("-rollback")] [switch] $Rollback,
-    [Parameter(Position = 0)] [ValidateNotNullOrEmpty()] [string] $BackupId,
-    [Alias("-list-backups")] [switch] $ListBackups,
-    [Alias("-recover")] [switch] $Recover,
-    [Alias("-verify-only")] [switch] $VerifyOnly,
-    [Alias("-help")] [switch] $Help
+    [Alias("game-dir")] [ValidateNotNullOrEmpty()] [string] $GameDir,
+    [Alias("server-dir")] [ValidateNotNullOrEmpty()] [string] $ServerDir,
+    [Alias("steam-root")] [ValidateNotNullOrEmpty()] [string[]] $SteamRoot,
+    [Alias("server-only")] [switch] $ServerOnly,
+    [switch] $Proton,
+    [switch] $Native,
+    [Alias("dry-run")] [switch] $DryRun,
+    [switch] $Rollback,
+    [ValidateNotNullOrEmpty()] [string] $BackupId,
+    [Alias("list-backups")] [switch] $ListBackups,
+    [switch] $Recover,
+    [Alias("verify-only")] [switch] $VerifyOnly,
+    [switch] $Help,
+    [Parameter(ValueFromRemainingArguments = $true)] [ValidateNotNullOrEmpty()] [string[]] $Arguments
 )
 
 $ErrorActionPreference = "Stop"
@@ -24,15 +25,16 @@ if ($ServerOnly) { $options += "--server-only" }
 if ($Proton) { $options += "--proton" }
 if ($Native) { $options += "--native" }
 if ($DryRun) { $options += "--dry-run" }
+if ($ListBackups) { $options += "--list-backups" }
+if ($Recover) { $options += "--recover" }
+if ($VerifyOnly) { $options += "--verify-only" }
+if ($Help) { $options += "--help" }
 if ($Rollback) { $options += "--rollback" }
 if ($BackupId) {
     if (!$Rollback) { throw "-BackupId requires -Rollback." }
     $options += $BackupId
 }
-if ($ListBackups) { $options += "--list-backups" }
-if ($Recover) { $options += "--recover" }
-if ($VerifyOnly) { $options += "--verify-only" }
-if ($Help) { $options += "--help" }
+$options += $Arguments
 
 if (Get-Command py.exe -CommandType Application -ErrorAction SilentlyContinue) {
     & py.exe -3 @options

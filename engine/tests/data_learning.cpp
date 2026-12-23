@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <iostream>
 
 namespace
@@ -233,6 +234,27 @@ TEST(Conditioning, ExactCheckpointWithSimultaneousActivityAndMalformedInputs)
     {
         EXPECT_FALSE(Checkpoint::restore(graph, wiring(), 429, std::span(bytes).first(i)));
     }
+}
+
+TEST(Conditioning, CheckpointRejectsInputWaitingInAnEmptyLane)
+{
+    const auto &graph = fbt::test::data_graph();
+    Brain source(graph, 429, wiring());
+    source.advance({}, 33, {0.7, 0.4, true, {{2, 1}, 3, 0}});
+    do
+    {
+        source.advance({}, 1);
+    }
+    while (source.network().active_count() % 4 == 0);
+
+    const auto &net     = source.network();
+    const auto counted  = static_cast<std::size_t>(std::ranges::count_if(net.counts(), [](auto count) { return count != 0; }));
+    const auto trailing = 8 * std::size_t{net.active_count()} + 4 + (4 + 8 * counted) + (4 + 4 * net.last_step_spikes().size());
+
+    auto bytes        = Checkpoint::capture(source);
+    const float input = 9.0f;
+    std::memcpy(bytes.data() + bytes.size() - trailing - sizeof(input), &input, sizeof(input));
+    EXPECT_FALSE(Checkpoint::restore(graph, wiring(), 429, bytes));
 }
 
 TEST(Conditioning, PairedControlsRetentionReversalAndCausalTransfer)

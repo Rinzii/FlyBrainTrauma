@@ -240,7 +240,7 @@ def changes(version, revision, local):
         except ValueError:
             continue
         if number < version_number(version) or "+rev." in version and tag == "v" + version.partition("+rev.")[0]:
-            previous[number] = tag
+            previous[number, int(tag.partition("+rev.")[2] or 0)] = tag
     if not previous:
         return "First tagged release. The crew simulation and HUD ship in one mod. The installer can migrate separate HUD settings."
     baseline = previous[max(previous)]

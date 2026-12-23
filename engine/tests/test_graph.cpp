@@ -67,6 +67,12 @@ TEST(GraphValidation, RejectsBadTargetsSelfConnectionsSignsAndOrder)
     TinyFlyb decreasing;
     decreasing.row_ptr = {0, 2, 1, 3};
     EXPECT_FALSE(fbt::parse_flyb(make_flyb(decreasing)).has_value()) << "decreasing row offsets";
+
+    TinyFlyb overrun;
+    overrun.row_ptr    = {0, 2, 1 << 28, 3};
+    const auto overran = fbt::parse_flyb(make_flyb(overrun));
+    ASSERT_FALSE(overran.has_value());
+    EXPECT_EQ(overran.error(), "row offsets leave the edge list at neuron 1");
 }
 
 TEST(RunTimeGraph, ReportsMissingGraphNamesInUtf8)

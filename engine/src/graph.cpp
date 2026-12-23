@@ -287,6 +287,11 @@ namespace fbt
                 return std::unexpected("row offsets decrease at neuron " + std::to_string(i));
             }
 
+            if (graph.row_ptr[i + 1] > e)
+            {
+                return std::unexpected("row offsets leave the edge list at neuron " + std::to_string(i));
+            }
+
             for (std::uint32_t k = graph.row_ptr[i]; k < graph.row_ptr[i + 1]; ++k)
             {
                 if (graph.post_idx[k] >= n)
