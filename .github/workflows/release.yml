@@ -1,0 +1,137 @@
+name: Prepare release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+\+rev.[0-9]+']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    if: >-
+      github.ref_protected && !github.event.repository.fork &&
+      ((github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted) ||
+       (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      targets: ${{ steps.plan.outputs.targets }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: plan
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          FBT_RELEASE_TARGETS: ${{ vars.FBT_RELEASE_TARGETS }}
+          FBT_REQUIRE_HIP_HARDWARE: ${{ vars.FBT_REQUIRE_HIP_HARDWARE }}
+          FBT_REQUIRE_METAL_HARDWARE: ${{ vars.FBT_REQUIRE_METAL_HARDWARE }}
+        run: python3 -I -B tools/ci/workflow.py plan
+
+  package:
+    needs: plan
+    name: Package ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    environment: licensed-game
+    runs-on:
+      group: flybrain-licensed
+      labels: ${{ matrix.label }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - name: Check the approved runner
+        env:
+          ENABLED: ${{ vars.FBT_LICENSED_GAME }}
+        run: |
+          [[ $ENABLED == true ]]
+          test -d "${FBT_GAME_DIR:?Set FBT_GAME_DIR on the licensed runner}"
+          if [[ $TARGET == macos-* ]]; then
+            [[ $(sw_vers -productVersion) == 27.* ]]
+            [[ $(xcodebuild -version) == "Xcode 27"* ]]
+            [[ $(xcrun --sdk macosx --show-sdk-version) == 27.* ]]
+            xcrun --find metal
+            xcrun --find metallib
+            xcrun metal --version
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Compile and link a gfx1030 kernel with AMD Clang
+        if: matrix.target == 'windows-x64-hip'
+        run: python -I -B tools/ci/workflow.py windows-hip
+      - name: Build and test the licensed plugins
+        env:
+          HARDWARE: ${{ matrix.hardware && 'true' || 'false' }}
+        run: |
+          options=()
+          if [[ $HARDWARE == true ]]; then
+            options+=(--hardware)
+          fi
+          python -I -B tools/ci/build.py --target "$TARGET" --game-dir "$FBT_GAME_DIR" "${options[@]}"
+      - name: Assemble and smoke-test the installer
+        run: |
+          python -I -B tools/ci/package_release.py --input "out/ci/$TARGET" \
+            --version "$VERSION" --revision "$GITHUB_SHA" --out dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: packages-${{ matrix.target }}
+          path: |
+            dist/FlyBrainTrauma-v${{ needs.plan.outputs.version }}-${{ matrix.target }}*.zip
+            dist/FlyBrainTrauma-v${{ needs.plan.outputs.version }}-${{ matrix.target }}*.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
+
+  bundle:
+    needs: [plan, package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: packages-*
+          merge-multiple: true
+          path: out/ci/releases
+      - name: Assemble source, notes and checksums
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          TARGETS: ${{ needs.plan.outputs.targets }}
+        run: |
+          python3 -I -B tools/ci/release.py --input out/ci/releases --out dist \
+            --version "$VERSION" --revision "$GITHUB_SHA" --expected-targets "$TARGETS"
+          cd dist
+          sha256sum --strict -c REVIEW.sha256
+          sha256sum --strict -c SHA256SUMS
+          {
+            printf '### FlyBrainTrauma v%s\n\nRelease run %s at %s\n\n' "$VERSION" "$GITHUB_RUN_ID" "$GITHUB_SHA"
+            printf 'Review SHA-256 of SHA256SUMS\n\n'
+            cut -d' ' -f1 REVIEW.sha256
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-review
+          path: dist/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14

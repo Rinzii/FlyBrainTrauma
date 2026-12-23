@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsPackable>false</IsPackable>
+    <RollForward>Major</RollForward>
+    <RootNamespace>FlyBrainTrauma.Tests</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../Shared/*.cs" Exclude="../Shared/OverlayMessages.cs;../Shared/ComputeSettings.cs" />
+    <Compile Include="../Client/BrainView.cs" />
+    <Compile Include="../Client/CrewViews.cs" />
+    <Compile Include="../Client/CrewGrid.cs" />
+    <Compile Include="../Client/ClientCommand.cs" />
+    <Compile Include="../Server/Diagnostics/ConsoleReply.cs" />
+    <Compile Include="../Server/Crew/CrewChat.cs" />
+    <Compile Include="../Server/Crew/FlySpeech.cs" />
+    <Compile Include="../Server/Diagnostics/ServerCost.cs" />
+    <Compile Include="../Server/Diagnostics/ServerProfile.cs" />
+    <EmbeddedResource Include="../../package/dialogue/lines.tsv" LogicalName="FlyBrainTrauma.lines.tsv" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Core/FlyBrainTrauma.Core.csproj" />
+  </ItemGroup>
+
+</Project>

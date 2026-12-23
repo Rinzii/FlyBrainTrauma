@@ -1,0 +1,55 @@
+import pathlib
+import subprocess
+import sys
+
+
+def hip(compiler, source, output):
+    image = output.with_suffix(".hsaco")
+    subprocess.run([compiler, "--no-default-config", "-x", "hip", "--offload-device-only", "--no-gpu-bundle-output",
+                    "--offload-arch=gfx1030", "-nogpuinc", "-nogpulib", "-ffp-contract=off", "-fno-fast-math",
+                    "-mcode-object-version=5", "-ffreestanding", "-std=c++20", "-O3", "-c", source, "-o", image], check=True)
+    code = image.read_bytes()
+
+    if code[:6] != b"\x7fELF\x02\x01" or code[16:20] != b"\x03\x00\xe0\x00" or b"gfx1030" not in code:
+        raise ValueError("Expected a linked gfx1030 AMDGPU code object")
+
+    return code, (128, 256, 512, 1024)
+
+
+def metal(compiler, source, output):
+    air = output.with_suffix(".air")
+    image = output.with_suffix(".metallib")
+    subprocess.run([compiler, "--sdk", "macosx", "metal", "-std=metal4.0", "-mmacosx-version-min=27.0",
+                    "-fmetal-math-mode=safe", "-ffp-contract=off", "-fno-fast-math", "-O3", "-c", source, "-o", air], check=True)
+    subprocess.run([compiler, "--sdk", "macosx", "metallib", air, "-o", image], check=True)
+    code = image.read_bytes()
+
+    if not code.startswith(b"MTLB"):
+        raise ValueError("Expected a Metal library")
+
+    return code, (128, 256, 512, 1024)
+
+
+def build(compiler, source, output):
+    output = pathlib.Path(output)
+    compile_kernel = {".hip": hip, ".metal": metal}[pathlib.Path(source).suffix]
+    code, widths = compile_kernel(compiler, source, output)
+
+    if b"fbt_integrate" not in code:
+        raise ValueError("Missing the cell integration kernel")
+
+    for width in widths:
+        for stage in ("sparse", "start", "step"):
+            if f"fbt_{stage}_{width}".encode() not in code:
+                raise ValueError(f"Missing {width}-thread {stage} kernel")
+
+
+    with output.open("w", encoding="ascii", newline="\n") as header:
+        header.write("alignas(4096) static constexpr unsigned char fbt_kernel[] = {\n")
+        for offset in range(0, len(code), 24):
+            header.write(",".join(map(str, code[offset:offset + 24])) + ",\n")
+        header.write("};\n")
+
+
+if __name__ == "__main__":
+    build(*sys.argv[1:])

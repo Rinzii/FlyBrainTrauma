@@ -1,0 +1,127 @@
+import argparse
+import json
+import os
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+from xml.etree import ElementTree
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from package_release import bootstrap, hexadecimal, require_revision
+from release import version_number
+
+
+PROJECT = "plugin/Server/FlyBrainTrauma.csproj"
+AMD_SDK = "rocm_sdk_core-7.2.1-py3-none-win_amd64.whl"
+AMD_SHA256 = "f68989d48df71cbfc3cb68bf705dc37c0f56e9666feddb59a1a0f5ff7539fe1c"
+
+
+def amd_compiler():
+    url = f"https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/{AMD_SDK}"
+    archive = bootstrap.download(AMD_SDK, url, AMD_SHA256)
+    prefix = "_rocm_sdk_core/lib/llvm"
+    with zipfile.ZipFile(archive) as sdk:
+        for tool in ("clang++.exe", "clang.exe", "ld.lld.exe"):
+            sdk.extract(f"{prefix}/bin/{tool}", bootstrap.WORK)
+        for name in sdk.namelist():
+            if name.startswith(f"{prefix}/lib/clang/22/include/"):
+                sdk.extract(name, bootstrap.WORK)
+    return bootstrap.WORK / prefix / "bin/clang++.exe"
+
+
+def windows_hip():
+    compiler = bootstrap.hip_compiler() if os.getenv("FBT_HIP_COMPILER") else amd_compiler()
+    bootstrap.WORK.mkdir(parents=True, exist_ok=True)
+    subprocess.run([sys.executable, "-I", "-B", "tools/scripts/build_kernel.py", compiler,
+                    "engine/src/sparse.hip", bootstrap.WORK / "probe.inc"], check=True)
+    with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as stream:
+        print(f"FBT_HIP_COMPILER={compiler}", file=stream)
+
+
+def output(**values):
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
+        for key, value in values.items():
+            print(f"{key}={value}", file=stream)
+
+
+def command(*args):
+    return subprocess.check_output(args, text=True).strip()
+
+
+def version_at(revision, branch):
+    require_revision(revision)
+    if command("git", "rev-parse", "--verify", f"{revision}^{{commit}}") != revision:
+        raise ValueError("Expected a full commit SHA")
+
+    subprocess.run(["git", "merge-base", "--is-ancestor", revision, f"refs/remotes/origin/{branch}"], check=True)
+    project = ElementTree.fromstring(command("git", "show", f"{revision}:{PROJECT}"))
+    version = project.findtext(".//Version", "")
+    if version.count(".") == 3:
+        base, _, revision = version.rpartition(".")
+        version = f"{base}+rev.{revision}"
+
+    if version.partition("+rev.")[0] != ".".join(map(str, version_number(version))):
+        raise ValueError("Expected a numeric version in the server project")
+    return version
+
+
+def release_matrix(selection, hip, metal):
+    targets = [name.strip() for name in (selection or "macos-x64").split(",")]
+    if len(set(targets)) != len(targets) or set(targets).difference(bootstrap.TARGETS):
+        raise ValueError("Select distinct FBT_RELEASE_TARGETS from " + ", ".join(bootstrap.TARGETS))
+    if {hip, metal}.difference({"", "true", "false"}):
+        raise ValueError("Hardware gates accept true or false")
+    include = []
+    for target in targets:
+        hardware = (target.endswith("-hip") and hip == "true") or (target.startswith("macos-") and metal == "true")
+        label = target + ("-hardware" if hardware else "")
+        include.append({"target": target, "label": label, "hardware": hardware})
+    return {"include": include}
+
+
+def plan():
+    branch = os.environ["DEFAULT_BRANCH"]
+    version = version_at(os.environ["GITHUB_SHA"], branch)
+    expected = {"push": f"refs/tags/v{version}", "workflow_dispatch": f"refs/heads/{branch}"}
+    if expected.get(os.environ["GITHUB_EVENT_NAME"]) != os.environ["GITHUB_REF"]:
+        raise ValueError("Push the project version tag or dispatch from the default branch")
+    matrix = release_matrix(os.getenv("FBT_RELEASE_TARGETS"), os.getenv("FBT_REQUIRE_HIP_HARDWARE", ""),
+                            os.getenv("FBT_REQUIRE_METAL_HARDWARE", ""))
+    targets = ",".join(row["target"] for row in matrix["include"])
+    output(version=version, matrix=json.dumps(matrix), targets=targets)
+
+
+def review():
+    run_id = os.environ["RELEASE_RUN"]
+    digest = os.environ["REVIEW_DIGEST"]
+    if (not run_id.isascii() or not run_id.isdecimal() or run_id.startswith("0")
+            or not hexadecimal(digest, 64)):
+        raise ValueError("Enter a release run ID and lowercase SHA-256 of SHA256SUMS")
+    repository = os.environ["GITHUB_REPOSITORY"]
+    branch = os.environ["DEFAULT_BRANCH"]
+    path = f"repos/{repository}/actions/runs/{run_id}"
+    run = json.loads(command("gh", "api", path))
+    if (run["path"] != ".github/workflows/release.yml" or run["head_repository"]["full_name"] != repository
+            or run["status"] != "completed" or run["conclusion"] != "success"):
+        raise ValueError("Expected a successful release workflow from this repository")
+    revision = run["head_sha"]
+    version = version_at(revision, branch)
+    tag = f"v{version}"
+    if (run["event"], run["head_branch"]) not in (("workflow_dispatch", branch), ("push", tag)):
+        raise ValueError("Expected a release from the default branch or matching tag")
+    if command("git", "rev-parse", f"refs/tags/{tag}^{{commit}}") != revision:
+        raise ValueError("Existing tag must point to the reviewed commit")
+    artifacts = json.loads(command("gh", "api", path + "/artifacts?name=release-review"))["artifacts"]
+    if len(artifacts) != 1 or artifacts[0]["expired"]:
+        raise ValueError("Expected one unexpired release-review artifact")
+    output(version=version, revision=revision, artifact=int(artifacts[0]["id"]))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    operations = {"plan": plan, "review": review, "windows-hip": windows_hip}
+    parser.add_argument("operation", choices=operations)
+    operations[parser.parse_args().operation]()

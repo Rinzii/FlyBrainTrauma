@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PluginInfos notsyncedinmultiplayer="true">
+  <MainAssemblyInfo assemblypath="%ModDir%/Mac/Server/FlyBrainTrauma.dll" platforms="Mac" targets="Server" />
+  <MainAssemblyInfo assemblypath="%ModDir%/Mac/Client/FlyBrainTrauma.Client.dll" platforms="Mac" targets="Client" />
+  <MainAssemblyInfo assemblypath="%ModDir%/Linux/Server/FlyBrainTrauma.dll" platforms="Linux" targets="Server" />
+  <MainAssemblyInfo assemblypath="%ModDir%/Linux/Client/FlyBrainTrauma.Client.dll" platforms="Linux" targets="Client" />
+  <MainAssemblyInfo assemblypath="%ModDir%/Windows/Server/FlyBrainTrauma.dll" platforms="Windows" targets="Server" />
+  <MainAssemblyInfo assemblypath="%ModDir%/Windows/Client/FlyBrainTrauma.Client.dll" platforms="Windows" targets="Client" />
+</PluginInfos>

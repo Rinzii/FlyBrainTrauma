@@ -1,0 +1,40 @@
+FlyBrainTrauma
+
+The original code is licensed under the GNU General Public License, version 3 only
+(SPDX GPL-3.0-only). See LICENSE. This program comes without any warranty.
+
+Barotrauma and Steam are separate products. This distribution does not include
+their binaries, assets, or proprietary assemblies.
+
+MaleCNS
+
+The connectome is derived from male-cns v1.0 (https://male-cns.janelia.org/)
+by the HHMI Janelia FlyEM Project Team, Google Research Connectomics, and the
+Cambridge Drosophila Connectomics Group. It is distributed under Creative
+Commons Attribution 4.0 International (https://creativecommons.org/licenses/by/4.0/).
+See licenses/CC-BY-4.0.txt.
+
+Berg S, Beckett IR, Costa M, Schlegel P, Januszewski M and colleagues.
+Sexual dimorphism in the complete Drosophila male central nervous system
+connectome. Cell, 2026. https://doi.org/10.1016/j.cell.2026.08.015
+
+The input graph groups synapses by neuron pair, applies a five-synapse
+threshold, and excludes self-connections. FlyBrainTrauma repacks this graph
+for the simulator and distributes a compressed copy with the source.
+
+Third-party licenses
+
+The licenses directory contains the following notices.
+
+Reference.txt           Blendi Remade / fal.ai reference implementation (MIT)
+CCMath.txt              CCMath
+ROCm-HIP.txt            ROCm HIP
+ROCm-CLR.txt            ROCm CLR
+hipBLAS.txt             hipBLAS
+hipBLAS-common.txt      hipBLAS-common
+Metal-CPP.txt           metal-cpp
+LLVM.txt                LLVM
+GCC-Runtime.txt         GCC Runtime Library Exception
+
+The source archive also includes the licenses for the test and benchmark
+dependencies.

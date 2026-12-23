@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.target }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows-x64-cpu
+            runner: windows-2025
+          - target: windows-x64-hip
+            runner: windows-2025
+          - target: linux-x64-cpu
+            runner: ubuntu-26.04
+          - target: linux-x64-hip
+            runner: ubuntu-26.04
+          - target: macos-arm64
+            runner: xcode-27
+          - target: macos-x64
+            runner: xcode-27
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.target }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.13'
+      - name: Check the macOS SDK and Metal compiler
+        if: runner.os == 'macOS'
+        run: |
+          [[ $(sw_vers -productVersion) == 27.* ]]
+          [[ $(xcodebuild -version) == "Xcode 27"* ]]
+          [[ $(xcrun --sdk macosx --show-sdk-version) == 27.* ]]
+          if ! xcrun metal --version; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+          xcrun --find metal
+          xcrun --find metallib
+          xcrun metal --version
+          if [[ $TARGET == macos-x64 ]]; then
+            arch -x86_64 /usr/bin/true
+          fi
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
+        with:
+          dotnet-version: '8.0.x'
+          skip-lts-prepass: true
+          architecture: ${{ matrix.target == 'macos-arm64' && 'arm64' || 'x64' }}
+      - name: Select Linux Clang and LLD
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lld-20
+          echo /usr/lib/llvm-20/bin >> "$GITHUB_PATH"
+          echo CC=clang-20 >> "$GITHUB_ENV"
+          echo CXX=clang++-20 >> "$GITHUB_ENV"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: endsWith(matrix.target, '-hip')
+        with:
+          path: out/ci/downloads
+          key: tools-${{ matrix.target }}-${{ hashFiles('tools/ci/bootstrap.py', 'tools/ci/workflow.py') }}
+      - name: Compile and link a gfx1030 kernel with AMD Clang
+        if: matrix.target == 'windows-x64-hip'
+        run: python -I -B tools/ci/workflow.py windows-hip
+      - name: Test packaging and automation
+        if: matrix.target == 'linux-x64-cpu'
+        run: |
+          python -I -B -m unittest discover -s tools/scripts
+          python -I -B -m unittest discover -s tools/install
+          python -I -B -m unittest discover -s tools/ci
+      - name: Build and test
+        run: python -I -B tools/ci/build.py --target "$TARGET"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: tests-${{ matrix.target }}
+          path: |
+            out/ci/${{ matrix.target }}/evidence.json
+            out/ci/${{ matrix.target }}/ctest.xml
+            out/ci/${{ matrix.target }}/test-results/*.trx
+          if-no-files-found: error
+          retention-days: 7

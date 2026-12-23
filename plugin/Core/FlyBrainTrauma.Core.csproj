@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RootNamespace>FlyBrainTrauma</RootNamespace>
+    <Version>0.1.7</Version>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(FbtProfile)' == 'true'">
+    <DefineConstants>$(DefineConstants);FBT_PROFILE</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(FbtProfile)' == 'true'">
+    <Compile Include="../../tools/bench/FrameRecorder.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="FlyBrainTrauma.Tests" />
+    <InternalsVisibleTo Include="FlyBrainTrauma" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <AssemblyMetadata Include="GameVersion" Value="1.15.41.0" />
+    <Reference Include="System.Collections.Immutable" HintPath="$(GameDir)/System.Collections.Immutable.dll" Private="false" />
+    <Reference Include="DedicatedServer" HintPath="$(GameDir)/DedicatedServer.dll" Private="false" />
+    <Reference Include="BarotraumaCore" HintPath="$(GameDir)/BarotraumaCore.dll" Private="false" />
+    <Reference Include="Farseer.NetStandard" HintPath="$(GameDir)/Farseer.NetStandard.dll" Private="false" />
+    <Reference Include="XNATypes" HintPath="$(GameDir)/XNATypes.dll" Private="false" />
+    <Compile Include="../../../plugin/Shared/MeterField.cs" />
+  </ItemGroup>
+</Project>

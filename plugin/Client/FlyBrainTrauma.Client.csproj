@@ -1,0 +1,82 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <AssemblyName>FlyBrainTrauma.Client</AssemblyName>
+    <RootNamespace>FlyBrainTrauma</RootNamespace>
+    <Version>0.1.7</Version>
+    <Company>FlyBrainTrauma</Company>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <GameFramework Condition="Exists('$(GameDir)/MonoGame.Framework.Windows.NetStandard.dll')">MonoGame.Framework.Windows.NetStandard</GameFramework>
+    <GameFramework Condition="Exists('$(GameDir)/MonoGame.Framework.Linux.NetStandard.dll')">MonoGame.Framework.Linux.NetStandard</GameFramework>
+    <GameFramework Condition="'$(GameFramework)' == ''">MonoGame.Framework.MacOS.NetStandard</GameFramework>
+    <WindowsOutput>$(MSBuildProjectDirectory)/bin/$(Configuration)/Windows/</WindowsOutput>
+    <OutputPath Condition="'$(GameFramework)' == 'MonoGame.Framework.Windows.NetStandard'">$(WindowsOutput)</OutputPath>
+    <OutputPath Condition="'$(GameFramework)' == 'MonoGame.Framework.Linux.NetStandard'">$(MSBuildProjectDirectory)/bin/$(Configuration)/Linux/</OutputPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <AssemblyMetadata Include="GameVersion" Value="1.15.41.0" />
+    <InternalsVisibleTo Include="ClientSmoke" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../Shared/*.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="Barotrauma" HintPath="$(GameDir)/Barotrauma.dll" Private="false" />
+    <Reference Include="BarotraumaCore" HintPath="$(GameDir)/BarotraumaCore.dll" Private="false" />
+    <Reference Include="XNATypes" HintPath="$(GameDir)/XNATypes.dll" Private="false" />
+    <Reference Include="$(GameFramework)" HintPath="$(GameDir)/$(GameFramework).dll" Private="false" />
+    <Reference Include="System.Collections.Immutable" HintPath="$(GameDir)/System.Collections.Immutable.dll" Private="false" />
+    <Reference Include="System.Reflection.Metadata" HintPath="$(GameDir)/System.Reflection.Metadata.dll" Private="false" />
+  </ItemGroup>
+
+  <Target Name="RequireGameDir" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="'$(GameDir)' == '' Or !Exists('$(GameDir)/Barotrauma.dll')" Text="Set GameDir to the game folder that holds Barotrauma.dll." />
+    <Error Condition="!Exists('$(GameDir)/$(GameFramework).dll')" Text="Missing $(GameFramework).dll in GameDir." />
+    <Error Condition="'$(RetargetWindows)' == 'true' And '$(GameFramework)' != 'MonoGame.Framework.MacOS.NetStandard'" Text="RetargetWindows requires Mac game references. Omit it when building against Windows." />
+  </Target>
+
+  <ItemGroup Condition="'$(RetargetWindows)' == 'true'">
+    <PackageReference Include="Mono.Cecil" Version="0.11.6" GeneratePathProperty="true" PrivateAssets="all" ExcludeAssets="all" />
+  </ItemGroup>
+
+  <UsingTask TaskName="RetargetOverlay" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll" Condition="'$(RetargetWindows)' == 'true'">
+    <ParameterGroup>
+      <Source ParameterType="System.String" Required="true" />
+      <Destination ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Reference Include="$(PkgMono_Cecil)/lib/netstandard2.0/Mono.Cecil.dll" />
+      <Using Namespace="Mono.Cecil" />
+      <Using Namespace="System.Linq" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        using (var assembly = AssemblyDefinition.ReadAssembly(Source))
+        {
+            if (assembly.Name.Name != "FlyBrainTrauma.Client" || assembly.Name.HasPublicKey)
+            {
+                throw new InvalidOperationException("Expected the unsigned FlyBrainTrauma.Client build.");
+            }
+
+            var framework = assembly.MainModule.AssemblyReferences.Single(r => r.Name.StartsWith("MonoGame.Framework.", StringComparison.Ordinal));
+            if (framework.Name != "MonoGame.Framework.MacOS.NetStandard" || framework.Version != new Version(3, 7, 0, 0) || framework.PublicKeyToken.Length != 0)
+            {
+                throw new InvalidOperationException("Unexpected MonoGame identity. Build against Windows game references.");
+            }
+
+            framework.Name = "MonoGame.Framework.Windows.NetStandard";
+            assembly.Write(Destination, new WriterParameters { DeterministicMvid = true });
+        }
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="WindowsOverlay" AfterTargets="Build" Condition="'$(RetargetWindows)' == 'true'">
+    <MakeDir Directories="$(WindowsOutput)$(TargetFramework)" />
+    <RetargetOverlay Source="$(TargetPath)" Destination="$(WindowsOutput)$(TargetFramework)/$(TargetFileName)" />
+  </Target>
+
+</Project>

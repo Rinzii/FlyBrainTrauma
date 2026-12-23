@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<contentpackage name="LadderProbe" modversion="0.1.0" corepackage="false">
+  <PluginInfo file="%ModDir%/PluginInfo.xml" />
+</contentpackage>

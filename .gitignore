@@ -1,0 +1,9 @@
+/cache/
+/third_party/
+/build/
+/build-*/
+/out/
+bin/
+obj/
+__pycache__/
+.vscode/

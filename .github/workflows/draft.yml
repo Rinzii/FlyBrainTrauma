@@ -1,0 +1,111 @@
+name: Create approved draft
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_run:
+        description: Successful Prepare release run ID
+        required: true
+        type: string
+      digest:
+        description: SHA-256 of SHA256SUMS after reviewing the exact notes and assets
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  RELEASE_RUN: ${{ inputs.release_run }}
+  REVIEW_DIGEST: ${{ inputs.digest }}
+
+jobs:
+  verify:
+    if: >-
+      github.ref_protected && !github.event.repository.fork &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.source.outputs.version }}
+      revision: ${{ steps.source.outputs.revision }}
+      artifact: ${{ steps.source.outputs.artifact }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: python3 -I -B tools/ci/workflow.py review
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ steps.source.outputs.revision }}
+          path: source
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.release_run }}
+          artifact-ids: ${{ steps.source.outputs.artifact }}
+          merge-multiple: true
+          path: bundle
+      - name: Compare the reviewed bundle to the tagged sources
+        env:
+          VERSION: ${{ steps.source.outputs.version }}
+          REVISION: ${{ steps.source.outputs.revision }}
+        run: |
+          python3 -I -B source/tools/ci/release.py --verify-only --input bundle \
+            --version "$VERSION" --revision "$REVISION" --digest "$REVIEW_DIGEST"
+          {
+            printf '### Draft FlyBrainTrauma v%s\n\nRevision %s\n\n' "$VERSION" "$REVISION"
+            printf 'Release run %s\n\nReview digest %s\n' "$RELEASE_RUN" "$REVIEW_DIGEST"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  draft:
+    needs: verify
+    environment:
+      name: draft-release
+      url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ inputs.release_run }}
+    concurrency: draft-v${{ needs.verify.outputs.version }}
+    permissions:
+      actions: read
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.release_run }}
+          artifact-ids: ${{ needs.verify.outputs.artifact }}
+          merge-multiple: true
+          path: bundle
+      - name: Save the reviewed files as a draft
+        shell: bash
+        working-directory: bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          ENABLED: ${{ vars.FBT_DRAFT_RELEASE }}
+          TAG: v${{ needs.verify.outputs.version }}
+          REVISION: ${{ needs.verify.outputs.revision }}
+        run: |
+          [[ $ENABLED == true ]]
+          printf '%s  SHA256SUMS\n' "$REVIEW_DIGEST" | cmp - REVIEW.sha256
+          sha256sum --strict -c REVIEW.sha256
+          sha256sum --strict -c SHA256SUMS
+          current=$(gh api "repos/$GH_REPO/commits/refs/tags/$TAG" --jq .sha)
+          [[ $current == "$REVISION" ]]
+          existing=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[].tag_name')
+          if grep -Fxq "$TAG" <<< "$existing"; then
+            echo "A release or draft already exists for $TAG" >&2
+            exit 1
+          fi
+          gh release create "$TAG" --repo "$GH_REPO" --draft --verify-tag \
+            --title "FlyBrainTrauma $TAG" --notes-file RELEASE.md \
+            FlyBrainTrauma-* RELEASE.md SHA256SUMS REVIEW.sha256

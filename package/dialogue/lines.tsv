@@ -1,0 +1,126 @@
+id	category	speaker	recipient	triggers	requires	excludes	preference	weight	rarity	cooldown	group	replies	evidence	text
+lineage	Rare			Shock,NearDeath,Explosion			Morbid	0.65	rare	600				Do you have any idea how many generations of trauma that just brought back?
+bred	Idle			Failure		Urgent,Combat	Sarcasm	1	normal	600				My entire bloodline has been selectively bred to experience this exact inconvenience.
+doctorate	Idle			Inspection,Idle		Urgent,Combat	Science	1	normal	600				Somewhere, a grad student is getting a PhD out of this.
+control	Idle			Idle		Urgent,Combat	Science	1	normal	600				I come from a long line of control groups.
+longevity	Idle			Idle		Urgent,Combat	Morbid	1	normal	600				My grandfather died in a study on longevity.
+significant	Idle			Idle		Urgent,Combat	Science	1	normal	600				My mother always said I'd amount to statistically significant results.
+consent	Idle			Restrained,Search		Urgent,Combat	Sarcasm	1	normal	600				I distinctly remember consenting to a different experiment.
+institution	Idle			Idle		Urgent,Combat	Science	1	normal	600				My family tree is technically a research institution.
+tolerance	Idle			OrderCompleted,Idle		Urgent,Combat	Professional	1	normal	600				I have been informed that my behavior is within the expected tolerance.
+blind	Rare			EncounterHostile	Near,Visible,Male		Science	0.65	rare	600				I was told this was a double-blind study. Why can he see me?
+predisposed	Idle			Idle		Urgent,Combat	SelfAware	1	normal	600				Apparently I have a genetic predisposition to being studied.
+parents	Idle			Idle		Urgent,Combat	Social	1	normal	600				My parents met in a controlled environment.
+university	Idle			Idle		Urgent,Combat	Social	1	normal	600				I'm the first in my family to make it out of university.
+bananas	Rare			Idle			SelfAware	0.65	rare	600				I come from several generations of undocumented immigrants in a crate of bananas.
+dozen	Idle			Idle		Urgent,Combat	Morbid	1	normal	600				Another day, another dozen generations.
+buzziness	Idle			Idle,Released		Urgent,Combat	Puns	1	normal	600				I'm just minding my own buzziness.
+wonder	Idle			Idle		Urgent,Combat	Curious	1	normal	600				I wonder what the control group is doing.
+affairs	Rare			Idle			Morbid	0.65	rare	600				I should probably get my affairs in order. I'm nearly three weeks old.
+arbitrary	Idle			ConflictingOrders,Idle		Urgent,Combat	SelfAware	1	normal	600				I have a rather extensive background in arbitrary decision-making.
+grant	Medical		medic	MeetMedic	Near,Visible		Nervous	1	normal	600				Why are you looking at me like there's a grant involved?
+pubmed	Medical		medic	MeetMedic	Near,Visible		Science	1	normal	600				My family's medical history is available on PubMed.
+glass	Medical		medic	MeetMedic	Near,Visible		Social	1	normal	600				I said I had extensive laboratory experience. I didn't specify which side of the glass.
+waiver	Medical		medic	MeetMedic	Near,Visible		Nervous	1	normal	600				Do I have to sign something, or are we doing what happened to my parents again?
+withdraw	Medical		medic	MeetMedic	Near,Visible		Nervous	1	normal	600				I'd like to withdraw from the study.
+funding	Medical		medic	MeetMedic	Near,Visible		Science	1	normal	600				Is this covered by insurance or federal funding?
+fruit	Security		security	PassGuard	Near,Visible		Puns	1	normal	600				Hey look, my favorite fruit!
+law	Security		security	MeetGuard	Near,Visible		SelfAware	1	normal	600				I'm genetically predisposed to flee law enforcement.
+wall	Security		security	MeetGuard,Questioned	Near,Visible		Puns	1	normal	600				I was a fly on the wall. I heard everything.
+siblings	Security		security	Questioned,Arrested	Near,Visible		Social	1	normal	600				I'm afraid you're going to have to be more specific about which of my siblings you're looking for.
+investigation	Security		security	Questioned,Search	Near,Visible		Sarcasm	1	normal	600				I don't see how my reproductive history is relevant to this investigation.
+opened	Security		security	Search,Arrested	Near,Visible		Sarcasm	0.65	rare	600				Technically, the fruit was already open.
+conflict	Corpse			Corpse	Near,Visible,DeadNearby	Urgent,Combat	Professional	1	normal	1800	autopsy			I should probably disclose a conflict of interest.
+smells	Corpse			Corpse	Near,Visible,DeadNearby,Male	Urgent,Combat	Morbid	1	normal	1800				I know this is a difficult time for everyone. Especially given how good he smells.
+kids	Corpse			Corpse	Near,Visible,DeadNearby	Urgent,Combat	Morbid	0.65	rare	1800				Would it be inappropriate to bring the kids?
+inheritance	Corpse			Corpse	Near,Visible,DeadNearby,Male	Urgent,Combat	Morbid	1	normal	1800				He would've wanted me to have this.
+instincts	Corpse			Corpse	Near,Visible,DeadNearby	Urgent,Combat	Professional	1	normal	1800				I'm experiencing some extremely unprofessional instincts right now.
+colleague	Corpse			Corpse	Near,Visible,DeadNearby	Urgent,Combat	SelfAware	1	normal	1800				As a colleague, I'm devastated. As a fly, I'm conflicted.
+leftovers	Corpse			Corpse	Near,Visible,DeadNearby	Urgent,Combat	Morbid	1	normal	1800				Was anybody particularly attached to the leftovers?
+family	Corpse			Corpse	Near,Visible,DeadNearby,Male	Urgent,Combat	Morbid	0.65	rare	1800				Has anyone contacted his family? Mine's already on the way.
+dibs	Corpse			Corpse	Near,Visible,DeadNearby	Urgent,Combat	Morbid	1	normal	1800				Would it be insensitive to call dibs?
+loss	Corpse			Corpse	Near,Visible,DeadNearby	Urgent,Combat	Morbid	1	normal	1800				I'm sorry for your loss. How long has it been?
+sister	Corpse			Corpse	Near,Visible,DeadNearby	Urgent,Combat	Science	1	normal	1800				I can give you a pretty accurate time of death. Let me ask my sister.
+nursery	Corpse			Corpse	Near,Visible,DeadNearby,Male	Urgent,Combat	Morbid	0.65	rare	1800				He would've made a wonderful father. Failing that, a nursery.
+expecting	Corpse			Corpse	Near,Visible,DeadNearby	Urgent,Combat	Morbid	0.65	rare	1800				I understand we're all grieving, but some of us are also expecting.
+casket	Corpse			Corpse	Near,Visible,DeadNearby	Urgent,Combat	Curious	0.65	rare	1800				Is this an open casket situation?
+interests	Corpse			Corpse	Near,Visible,DeadNearby	Urgent,Combat	Professional	1	normal	1800				I'm having a very difficult time separating my professional and personal interests.
+counts	Corpse			Corpse	Near,Visible,DeadNearby,Male	Urgent,Combat	Morbid	1	normal	1800				He always said he wanted to start a family. I suppose this counts.
+captain.flight	Role	captain		TakeCommand			SelfAware	1	normal	600				My qualifications include several thousand hours of uncontrolled flight.
+captain.disobey	Role	captain		Disobedience			Puns	1	normal	600				I will not tolerate insectordination.
+captain.pest	Environment	captain		ApproachOutpost			Puns	1	normal	600				Everyone on their pest behavior.
+captain.diplomacy	Role	captain		Negotiating			Puns	1	normal	600				A delicate matter of dipteromacy.
+captain.navigation	Role	captain		NavigationLost			Puns	1	normal	600				We're experiencing some navigational difficulties. I'm going to wing it.
+captain.evacuate	Emergency	captain		Evacuation			Professional	1	normal	600				Who decided I was an acceptable loss?
+medic.pronounce	Medical	medic		PronounceDeath	Near,Visible,DeadNearby		Professional	1	normal	600				For legal reasons, I need someone else to pronounce him dead.
+medic.mortality	Role	medic		Mortality			Morbid	1	normal	600	mortality			I've been advised to disclose my financial interest in the mortality rate.
+medic.real	Medical	medic		Medicine	Near,Visible		Science	1	normal	600				You're getting the real thing. I checked.
+medic.morphine	Medical	medic		Morphine	Near,Visible		Puns	1	normal	600				A little metamorphine should take the edge off.
+medic.effects	Medical	medic		Medicine	Near,Visible		Science	1	normal	600				Let me know if you develop any side effects. There's some disagreement in the literature.
+medic.trials	Medical	medic		Antibiotics	Near,Visible		Science	1	normal	600				The human trials have been very encouraging.
+medic.burn	Medical	medic		TreatBurn	Near,Visible		Science	1	normal	600				On a scale of one to ten, how reproducible was that?
+medic.mind	Medical	medic		Psychosis	Near,Visible		Puns	1	normal	600				I'm referring you to our flychiatrist.
+medic.prognosis	Medical	medic		Prognosis	Near,Visible		Morbid	1	normal	600				I'd give you six weeks. Personally, I'd be delighted with six weeks.
+medic.checkup	Medical	medic		Checkup	Near,Visible		Science	1	normal	600				Any hereditary conditions? I have several named after universities.
+medic.buzz	Medical	medic		Examine	Near,Visible		Curious	1	normal	600				Was the buzzing there before I came in?
+security.testimony	Role	security		Testimony			Professional	1	normal	600				I have approximately four thousand eyewitness accounts. Unfortunately, they're all mine.
+security.suspicion	Security	security		Investigating			Puns	1	normal	600				This is an ongoing infestigation.
+security.theft	Security	security		ArrestThief	Near,Visible		Puns	1	normal	600				You're under arrest for grand larvany.
+security.warning	Security	security		Warning			Puns	1	normal	600				I'll let it fly this once.
+security.statement	Security	security		GatherTestimony			Puns	1	normal	600				I need a swarm statement from everyone involved.
+security.crime	Security	security		WitnessCrime			SelfAware	1	normal	600				I saw the whole thing from several thousand angles.
+security.body	Corpse	security		InvestigateDeath	Near,Visible,DeadNearby	Urgent,Combat	Professional	1	normal	1800				Nobody touch the body. I'm including myself in that.
+security.cuff	Security	security		Restrain	Near,Visible		Professional	1	normal	600				You're free to leave the experiment at any time. Sorry, force of habit.
+security.witness	Security	security		WitnessTheft			Puns	1	normal	600				I'd have loved to have been a fly on the wall for that. Fortunately, I was.
+engineer.blue	Environment	engineer		ElectricalWork			Morbid	1	normal	600				I've lost a considerable amount of family to this particular shade of blue.
+engineer.debug	Task	engineer		ElectricalWork			Puns	1	normal	600				Just debugging the system.
+engineer.buzz	Task	engineer		RepairFinished	Electrical		Puns	1	normal	600				Give me a buzz if it happens again.
+engineer.reactor	Emergency	engineer		ReactorFault			Puns	1	normal	600				We've got a problem of considerable maggotude.
+engineer.diagnosis	Task	engineer		Fault			Professional	1	normal	600				The buzzing's normal. The other buzzing isn't.
+engineer.shock	Role	engineer		Shock			Science	1	normal	600				Apparently, I'm conductive to learning.
+engineer.publication	Task	engineer		RepairReactor			Science	1	normal	600				I'd appreciate it if nobody published the previous readings.
+engineer.hardware	Memory	engineer		RepeatedFault			Sarcasm	1	normal	600			RepeatedFault	I thought we established this was a hardware issue. Stop blaming the bugs.
+engineer.wiring	Task	engineer		Wiring			Curious	1	normal	600				Hold on. Let me stop buzzing for a second.
+mechanic.bugs	Task	mechanic		MechanicalWork			Puns	1	normal	600				Just working out a few bugs.
+mechanic.flywheel	Task	mechanic		InspectMachine			Professional	1	normal	600				I'm concerned about the flywheel. Professionally and personally.
+mechanic.weld	Task	mechanic		Weld			Nervous	1	normal	600				Would somebody remind me what I'm doing if I start moving toward the flame?
+mechanic.lifetime	Task	mechanic		RepairFinished			Morbid	1	normal	600				That should hold for the rest of my natural life.
+mechanic.vent	Task	mechanic		RepairVent			SelfAware	1	normal	600				Found the obstruction. I'd rather not discuss our relationship.
+mechanic.door	Task	mechanic		RepairDoor			Morbid	1	normal	600				You'd be surprised how many of my relatives have died demonstrating this particular design flaw.
+assistant.intern	Role	assistant		Employment			Sarcasm	1	normal	600				They said unpaid internships build character. My father built an entire dataset.
+assistant.water	Environment	assistant		Flood	Audience		Puns	1	normal	600				I hate to bug you, but we're taking on water.
+assistant.pay	Role	assistant		Pay			Puns	1	normal	600				Do we get buzzard pay?
+assistant.clean	Task	assistant		Cleaning			SelfAware	1	normal	600				I find this assignment fundamentally at odds with my upbringing.
+assistant.food	Task	assistant		Food			Curious	1	normal	600				Permission to conduct a brief taste test? I've already stepped in it.
+assistant.orders	Role	assistant		ConflictingOrders			Science	1	normal	600				I appear to be participating in another behavioral study.
+assistant.praise	Learning	assistant		Praise			Science	1	normal	600			Reward	Positive reinforcement. Excellent. I know this one.
+assistant.cargo	Task	assistant		Cargo			Puns	1	normal	600				The bananas are cargo. I'm crew.
+captain.electrical	Exchange	captain	engineer	PowerLoss	Near,Visible		Puns	1	normal	600				What's all the buzz down in electrical?
+captain.investigate	Exchange	captain	security	Investigation	Near,Visible		Puns	1	normal	600				Question the fly on the wall.
+captain.survival	Exchange	captain	medic	Casualties	Near,Visible		Science	1	normal	600	mortality	medic.mortality		How's our survival rate looking against the control group?
+medic.engineer	Exchange	medic	engineer	ElectricalInjury	Near,Visible		Science	1	normal	600				How many times do we need to repeat this before you associate the light with pain?
+medic.security	Exchange	medic	security	Checkup	Near,Visible		Professional	1	normal	600				I'm going to need you to stop generating patients.
+engineer.mechanic	Exchange	engineer	mechanic	RepairFinished	Near,Visible,Electrical		Puns	1	normal	600				I've eliminated all the electrical bugs. Present company excluded.
+security.medic	Exchange	security	medic	InvestigateDeath	Near,Visible,DeadNearby		Professional	1	normal	600	autopsy	conflict		I need you to establish a time of death before you establish a family.
+assistant.leave	Exchange	assistant	captain	Visit	Near,Visible		Social	0.65	rare	600				I've been meaning to ask about the company's paternity leave policy.
+batch	Social			MeetFly	Near,Visible,Fly	Urgent,Combat	Curious	1	normal	600	kin	world		You look familiar. What batch were you?
+world	Social			MeetFly	Near,Visible,Fly	Urgent,Combat	Social	1	normal	600	kin			Small world. Enormous family.
+genome	Social			MeetFly	Near,Visible,Fly	Urgent,Combat	Science	1	normal	600	kin	world		Have we met, or do we just share a genome?
+association	Learning			Reward	Near,Visible		Social	1	normal	600			Reward	I'm developing a very favorable association with you.
+negative	Learning			Punishment			Science	1	normal	600			Punishment	I believe you've made your point. Neurologically.
+mistake	Memory			RepeatedFailure			Science	1	normal	600			RepeatedFailure	Apparently, that wasn't statistically significant.
+synapse	Learning			ChangedChoice			Puns	1	normal	600			ChangedChoice	I've had a change of synapse.
+review	Learning			Competing			Science	1	normal	600			Competing	I'm experiencing some internal peer review.
+restore	Memory			Restore			Sarcasm	1	normal	600			Restore	Unfortunately, I remember everything.
+hello	Reset			Reset			Curious	1	normal	600			Reset	Hello. Have we done this before?
+remember	Reset			Reset			SelfAware	1	normal	600			Reset	I have no recollection of consenting to this.
+deja	Reset			RepeatedReset			Puns	1	normal	600			RepeatedReset	I'm getting a very strong sense of déjà buzz.
+lid	Emergency			Oxygen			Nervous	1	normal	600				I'm beginning to miss the little holes in the lid.
+foodchain	Combat			Attack			Nervous	1	normal	600				How do I get promoted up the food chain?
+lifetime	Emergency			NearDeath			Morbid	1	normal	600				My entire life flashed before my eyes. There was time to run it twice.
+outlier	Emergency			Explosion			Science	1	normal	600				Can we count that as an outlier?
+sample	Emergency			LastAlive			Science	1	normal	600				Well. There goes the sample size.
+dropping	Emergency			Casualties			Morbid	1	normal	600				I'd appreciate it if we could retire the expression 'dropping like flies.'
+horiflying	Emergency			FriendlyDeath	Visible,Friendly		Puns	1	normal	600				Thats horiflying
+escape	Combat			Escape			Puns	1	normal	600				Time to fly!
+later	Social			Farewell	Near,Visible	Urgent,Combat	Puns	1	normal	600				Smell ya later!
