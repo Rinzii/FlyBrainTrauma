@@ -1,14 +1,19 @@
 using System;
 using System.IO;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 using Xunit;
 
 namespace FlyBrainTrauma.Tests;
 
-public sealed class DependencyFileTests
+public sealed class DependencyFileTests : IDisposable
 {
+    private readonly string component = Directory.CreateTempSubdirectory("fbt-component-").FullName;
+    private WeakReference? contextLifetime;
+    private IntPtr nativeLibrary;
+
     private sealed class ComponentContext : AssemblyLoadContext
     {
         private readonly AssemblyDependencyResolver resolver;
@@ -24,6 +29,7 @@ public sealed class DependencyFileTests
         }
 
         public string? LoadedLibraryPath { get; private set; }
+        public IntPtr LoadedLibrary { get; private set; }
 
         private string ToComponentPath(string resolvedPath)
             => Path.GetFullPath(Path.Combine(mainAssemblyDir, Path.GetRelativePath(resolvedMainAssemblyDir, resolvedPath)));
@@ -43,50 +49,57 @@ public sealed class DependencyFileTests
                 return IntPtr.Zero;
             }
 
-            LoadedLibraryPath = ToComponentPath(path);
+            if (LoadedLibrary == IntPtr.Zero)
+            {
+                LoadedLibraryPath = ToComponentPath(path);
+                LoadedLibrary = LoadUnmanagedDllFromPath(LoadedLibraryPath);
+            }
 
-            return LoadUnmanagedDllFromPath(LoadedLibraryPath);
+            return LoadedLibrary;
         }
     }
 
     [Fact]
     public void LoadsTheEngineThroughTheDependencyFile()
     {
-        string rid       = RuntimeInformation.RuntimeIdentifier;
-        string component = Directory.CreateTempSubdirectory("fbt-component-").FullName;
-        try
-        {
-            string mainPath = BuildComponent(component, rid);
-            var context     = new ComponentContext(mainPath);
-            (bool passed, string message) = RunIsolatedCheck(context, mainPath);
-            Assert.True(passed, message);
-            Assert.Equal(Path.Combine(component, "runtimes", rid, "native", Path.GetFileName(EngineLibrary.Path)), context.LoadedLibraryPath);
-        }
-        finally
-        {
-            Directory.Delete(component, recursive: true);
-        }
+        string rid = RuntimeInformation.RuntimeIdentifier;
+        string mainPath = BuildComponent(component, rid);
+        var check = RunIsolatedCheck(mainPath);
+
+        Assert.True(check.Passed, check.Message);
+        Assert.Equal(Path.Combine(component, "runtimes", rid, "native", Path.GetFileName(EngineLibrary.Path)), check.LoadedPath);
     }
 
     [Fact]
     [Trait("Process", "Fresh")]
     public void DoesNotFallBackToTheAssemblyFolder()
     {
-        string component = Directory.CreateTempSubdirectory("fbt-component-").FullName;
-        try
+        string mainPath = BuildComponent(component, "no-such-rid");
+        File.Copy(EngineLibrary.Path, Path.Combine(component, Path.GetFileName(EngineLibrary.Path)));
+        var check = RunIsolatedCheck(mainPath);
+
+        Assert.False(check.Passed, "the engine loaded from beside the assembly");
+        Assert.Contains("did not load", check.Message);
+        Assert.Null(check.LoadedPath);
+    }
+
+    public void Dispose()
+    {
+        for (int attempt = 0; attempt < 10 && contextLifetime?.IsAlive == true; attempt++)
         {
-            string mainPath = BuildComponent(component, "no-such-rid");
-            File.Copy(EngineLibrary.Path, Path.Combine(component, Path.GetFileName(EngineLibrary.Path)));
-            var context = new ComponentContext(mainPath);
-            (bool passed, string message) = RunIsolatedCheck(context, mainPath);
-            Assert.False(passed, "the engine loaded from beside the assembly");
-            Assert.Contains("did not load", message);
-            Assert.Null(context.LoadedLibraryPath);
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
         }
-        finally
+
+        Assert.False(contextLifetime?.IsAlive == true, "The component assembly is still loaded.");
+
+        if (nativeLibrary != IntPtr.Zero)
         {
-            Directory.Delete(component, recursive: true);
+            NativeLibrary.Free(nativeLibrary);
+            nativeLibrary = IntPtr.Zero;
         }
+
+        Directory.Delete(component, recursive: true);
     }
 
     private static string BuildComponent(string component, string assetRid)
@@ -102,13 +115,27 @@ public sealed class DependencyFileTests
         return mainPath;
     }
 
-    private static (bool Passed, string Message) RunIsolatedCheck(AssemblyLoadContext context, string mainPath)
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private (bool Passed, string Message, string? LoadedPath) RunIsolatedCheck(string mainPath)
     {
-        Assembly isolated = context.LoadFromAssemblyPath(mainPath);
-        object report     = isolated.GetType(typeof(AbiCheck).FullName!)!.GetMethod(nameof(AbiCheck.Run), Type.EmptyTypes)!.Invoke(null, null)!;
-        Type reportType   = report.GetType();
+        var context = new ComponentContext(mainPath);
+        contextLifetime = new WeakReference(context, trackResurrection: true);
 
-        return ((bool)reportType.GetProperty(nameof(AbiReport.Passed))!.GetValue(report)!, (string)reportType.GetProperty(nameof(AbiReport.Message))!.GetValue(report)!);
+        try
+        {
+            Assembly isolated = context.LoadFromAssemblyPath(mainPath);
+            object report = isolated.GetType(typeof(AbiCheck).FullName!)!.GetMethod(nameof(AbiCheck.Run), Type.EmptyTypes)!.Invoke(null, null)!;
+            Type reportType = report.GetType();
+            bool passed = (bool)reportType.GetProperty(nameof(AbiReport.Passed))!.GetValue(report)!;
+            string message = (string)reportType.GetProperty(nameof(AbiReport.Message))!.GetValue(report)!;
+
+            return (passed, message, context.LoadedLibraryPath);
+        }
+        finally
+        {
+            nativeLibrary = context.LoadedLibrary;
+            context.Unload();
+        }
     }
 
     private static string DependencyFile(string rid, string libraryFile) => $$"""
