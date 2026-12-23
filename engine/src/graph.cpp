@@ -650,20 +650,26 @@ namespace fbt
         return graph;
     }
 
+    std::string path_utf8(const std::filesystem::path &path)
+    {
+        const auto utf8 = path.u8string();
+        return {reinterpret_cast<const char *>(utf8.data()), utf8.size()};
+    }
+
     std::expected<std::vector<std::byte>, std::string> read_file(const std::filesystem::path &path)
     {
         std::error_code error;
         const auto size = std::filesystem::file_size(path, error);
         if (error)
         {
-            return std::unexpected("cannot read " + path.string() + ": " + error.message());
+            return std::unexpected("cannot read " + path_utf8(path) + ": " + error.message());
         }
 
         std::ifstream stream(path, std::ios::binary);
         std::vector<std::byte> bytes(static_cast<std::size_t>(size));
         if (!stream || !stream.read(reinterpret_cast<char *>(bytes.data()), static_cast<std::streamsize>(size)))
         {
-            return std::unexpected("cannot read " + path.string());
+            return std::unexpected("cannot read " + path_utf8(path));
         }
 
         return bytes;

@@ -23,7 +23,7 @@ protected:
     {
         const fbt_engine_config config{FBT_ABI_VERSION, FBT_BACKEND_SCALAR, 4, 8, 16};
         ASSERT_EQ(fbt_engine_create(&config, &m_engine), FBT_OK);
-        ASSERT_EQ(fbt_graph_load(m_engine, fbt::test::graph_path_utf8().c_str()), FBT_OK);
+        ASSERT_EQ(fbt_graph_load(m_engine, fbt::path_utf8(fbt::test::data_graph_path()).c_str()), FBT_OK);
 
         const fbt_brain_config brain{brain_id, body_handle, 20260903, binding, 0};
         const auto start = std::chrono::steady_clock::now();

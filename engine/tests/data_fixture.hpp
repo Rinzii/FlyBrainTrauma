@@ -6,7 +6,6 @@
 
 #include <filesystem>
 #include <optional>
-#include <string>
 
 namespace fbt::test
 {
@@ -14,12 +13,6 @@ namespace fbt::test
     {
         static std::filesystem::path path;
         return path;
-    }
-
-    inline std::string graph_path_utf8(const std::filesystem::path &path = data_graph_path())
-    {
-        const auto utf8 = path.u8string();
-        return {reinterpret_cast<const char *>(utf8.data()), utf8.size()};
     }
 
     inline std::optional<Graph> &data_graph_slot()

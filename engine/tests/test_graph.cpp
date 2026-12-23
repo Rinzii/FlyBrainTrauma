@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <filesystem>
 #include <vector>
 
 using fbt::test::make_flyb;
@@ -66,6 +67,14 @@ TEST(GraphValidation, RejectsBadTargetsSelfConnectionsSignsAndOrder)
     TinyFlyb decreasing;
     decreasing.row_ptr = {0, 2, 1, 3};
     EXPECT_FALSE(fbt::parse_flyb(make_flyb(decreasing)).has_value()) << "decreasing row offsets";
+}
+
+TEST(RunTimeGraph, ReportsMissingGraphNamesInUtf8)
+{
+    const std::filesystem::path missing = u8"missing-\u03b1-\U0001f9e0.fbg";
+    const auto graph                    = fbt::load_graph_file(missing);
+    ASSERT_FALSE(graph.has_value());
+    EXPECT_TRUE(graph.error().starts_with("cannot read missing-\xce\xb1-\xf0\x9f\xa7\xa0.fbg: ")) << graph.error();
 }
 
 TEST(RunTimeGraph, RoundTripsThroughSerializeAndDeserialize)

@@ -1,5 +1,5 @@
-#include "data_fixture.hpp"
 #include "fbt.h"
+#include "graph.hpp"
 #include "tiny_graph.hpp"
 
 #include <gtest/gtest.h>
@@ -123,7 +123,7 @@ namespace
 
         ~GraphFile() { std::filesystem::remove(m_path); }
 
-        std::string path() const { return fbt::test::graph_path_utf8(m_path); }
+        std::string path() const { return fbt::path_utf8(m_path); }
 
     private:
         std::filesystem::path m_path;
@@ -326,9 +326,11 @@ TEST(Abi, NeedsAGraphThatCarriesTheMotorMapBeforeABrain)
     ASSERT_EQ(fbt_engine_create(&config, &engine), FBT_OK);
     const fbt_brain_config brain{brain_id, body_handle, 7, binding, 0};
     EXPECT_EQ(fbt_brain_create(engine, &brain), FBT_WRONG_STATE);
+
     const GraphFile graph;
     EXPECT_EQ(fbt_graph_load(engine, (graph.path() + ".missing").c_str()), FBT_BAD_ARGUMENT);
     EXPECT_EQ(fbt_graph_load(engine, nullptr), FBT_BAD_ARGUMENT);
+    EXPECT_EQ(fbt_graph_load(engine, graph.path().c_str()), FBT_OK);
     EXPECT_EQ(fbt_engine_shutdown(engine, 5000), FBT_OK);
 }
 
