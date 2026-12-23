@@ -78,7 +78,7 @@ protected:
     {
         const fbt_engine_config config{FBT_ABI_VERSION, FBT_BACKEND_SCALAR, 16, 8, 128};
         ASSERT_EQ(fbt_engine_create(&config, &m_engine), FBT_OK);
-        ASSERT_EQ(fbt_graph_load(m_engine, fbt::test::data_graph_path().string().c_str()), FBT_OK);
+        ASSERT_EQ(fbt_graph_load(m_engine, fbt::test::graph_path_utf8().c_str()), FBT_OK);
     }
 
     void TearDown() override

@@ -787,6 +787,10 @@ namespace fbt
             try
             {
                 process(frame);
+#if defined(FBT_WORKER_TESTS)
+                extern void wait_before_publish(std::uint64_t update);
+                wait_before_publish(frame.header.update_index);
+#endif
             }
             catch (...)
             {

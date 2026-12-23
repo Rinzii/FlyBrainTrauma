@@ -1,5 +1,5 @@
+#include "data_fixture.hpp"
 #include "fbt.h"
-#include "graph.hpp"
 #include "tiny_graph.hpp"
 
 #include <gtest/gtest.h>
@@ -10,12 +10,18 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <span>
 #include <string>
 #include <thread>
-#include <unistd.h>
 #include <vector>
+
+#if defined(_WIN32)
+    #include <process.h>
+#else
+    #include <unistd.h>
+#endif
 
 using fbt::test::custom_graph;
 
@@ -95,18 +101,29 @@ namespace
         return graph;
     }
 
+    int process_id()
+    {
+#if defined(_WIN32)
+        return ::_getpid();
+#else
+        return ::getpid();
+#endif
+    }
+
     class GraphFile
     {
     public:
-        GraphFile() : m_path(std::filesystem::temp_directory_path() / ("fbt_abi_" + std::to_string(::getpid()) + ".fbg"))
+        GraphFile() : m_path(std::filesystem::temp_directory_path() / ("fbt_abi_" + std::to_string(process_id())))
         {
+            m_path += u8"-\u03b1.fbg";
+
             const std::vector<std::byte> bytes = fbt::serialize_graph(named_escape_graph());
             std::ofstream(m_path, std::ios::binary).write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
         }
 
         ~GraphFile() { std::filesystem::remove(m_path); }
 
-        std::string path() const { return m_path.string(); }
+        std::string path() const { return fbt::test::graph_path_utf8(m_path); }
 
     private:
         std::filesystem::path m_path;
@@ -309,7 +326,8 @@ TEST(Abi, NeedsAGraphThatCarriesTheMotorMapBeforeABrain)
     ASSERT_EQ(fbt_engine_create(&config, &engine), FBT_OK);
     const fbt_brain_config brain{brain_id, body_handle, 7, binding, 0};
     EXPECT_EQ(fbt_brain_create(engine, &brain), FBT_WRONG_STATE);
-    EXPECT_EQ(fbt_graph_load(engine, "/nonexistent/graph.fbg"), FBT_BAD_ARGUMENT);
+    const GraphFile graph;
+    EXPECT_EQ(fbt_graph_load(engine, (graph.path() + ".missing").c_str()), FBT_BAD_ARGUMENT);
     EXPECT_EQ(fbt_graph_load(engine, nullptr), FBT_BAD_ARGUMENT);
     EXPECT_EQ(fbt_engine_shutdown(engine, 5000), FBT_OK);
 }

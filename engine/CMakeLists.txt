@@ -31,7 +31,8 @@ endif ()
 string(SHA256 FBT_BUILD_HASH "${FBT_BUILD_TEXT}")
 string(SUBSTRING "${FBT_BUILD_HASH}" 0 16 FBT_BUILD_ID)
 
-add_library(fbt SHARED src/runtime.cpp src/abi.cpp src/activity.cpp src/gpu_driver.cpp)
+set(FBT_RUNTIME src/runtime.cpp src/abi.cpp src/activity.cpp src/gpu_driver.cpp)
+add_library(fbt SHARED ${FBT_RUNTIME})
 if (WIN32)
     set_target_properties(fbt PROPERTIES PREFIX "")
 endif ()
@@ -112,6 +113,12 @@ if (NOT WIN32)
 endif ()
 
 set(FBT_GRAPH_PATH "${PROJECT_SOURCE_DIR}/cache/malecns-v1.0.fbg" CACHE FILEPATH "Converted graph for the data tests")
+add_executable(fbt_worker_tests tests/data_main.cpp tests/data_worker.cpp ${FBT_RUNTIME})
+target_compile_definitions(fbt_worker_tests PRIVATE FBT_BUILDING_LIBRARY FBT_WORKER_TESTS FBT_BUILD_ID=0x${FBT_BUILD_ID}ull)
+target_include_directories(fbt_worker_tests PRIVATE tests)
+target_link_libraries(fbt_worker_tests PRIVATE fbt_core gtest)
+gtest_discover_tests(fbt_worker_tests EXTRA_ARGS "${FBT_GRAPH_PATH}" PROPERTIES LABELS data TIMEOUT 60)
+
 add_executable(fbt_data_tests
     tests/data_main.cpp
     tests/data_graph_counts.cpp

@@ -1,8 +1,5 @@
 #include "brain.hpp"
-#include "data_fixture.hpp"
-#include "fbt.h"
-
-#include <gtest/gtest.h>
+#include "real_engine.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -10,174 +7,16 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
-#include <print>
 #include <thread>
 #include <vector>
 
-using fbt::test::data_graph_path;
-
-namespace
-{
-    constexpr std::uint64_t brain_id    = 1;
-    constexpr std::uint64_t body_handle = 7;
-    constexpr std::uint32_t binding     = 1;
-    constexpr std::uint32_t slice_steps = FBT_MAX_STEPS_PER_FRAME;
-
-    using milliseconds = std::chrono::duration<double, std::milli>;
-}
-
-class RealEngine : public testing::Test
-{
-protected:
-    void SetUp() override
-    {
-        ASSERT_FALSE(data_graph_path().empty()) << "usage: fbt_data_tests [gtest flags] <graph.fbg>";
-        const fbt_engine_config config{FBT_ABI_VERSION, FBT_BACKEND_SCALAR, 4, 8, 16};
-        ASSERT_EQ(fbt_engine_create(&config, &m_engine), FBT_OK);
-        ASSERT_EQ(fbt_graph_load(m_engine, data_graph_path().string().c_str()), FBT_OK);
-        const fbt_brain_config brain{brain_id, body_handle, 20260903, binding, 0};
-        const auto start = std::chrono::steady_clock::now();
-        ASSERT_EQ(fbt_brain_create(m_engine, &brain), FBT_OK);
-        std::println("brain create {:.1f} ms", milliseconds(std::chrono::steady_clock::now() - start).count());
-    }
-
-    void TearDown() override
-    {
-        if (m_engine != nullptr)
-        {
-            EXPECT_EQ(fbt_engine_shutdown(m_engine, 30000), FBT_OK);
-        }
-    }
-
-    fbt_stats stats_after_one_slice()
-    {
-        fbt_stats stats{};
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-        do
-        {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            EXPECT_EQ(fbt_stats_read(m_engine, &stats), FBT_OK);
-        }
-        while (stats.steps_completed < slice_steps && std::chrono::steady_clock::now() < deadline);
-
-        return stats;
-    }
-
-    fbt_status submit(std::uint64_t update)
-    {
-        const fbt_frame_header header{update, 1, slice_steps};
-        fbt_observation *records = nullptr;
-        std::uint32_t capacity   = 0;
-        const fbt_status begun   = fbt_frame_begin(m_engine, &header, &records, &capacity);
-        if (begun != FBT_OK)
-        {
-            return begun;
-        }
-
-        records[0] = {brain_id, body_handle, binding, 0, FBT_OBSERVATION_LOOMING, {40.0f, 150.0f, 20.0f, 1.0f, 0.0f, 0.0f}};
-
-        return fbt_frame_submit(m_engine, 1);
-    }
-
-    fbt_engine *m_engine = nullptr;
-};
-
-TEST_F(RealEngine, PerUpdateCallsReturnWhileTheWorkerIsBusy)
-{
-    const auto start = std::chrono::steady_clock::now();
-    ASSERT_EQ(submit(0), FBT_OK);
-    ASSERT_EQ(submit(1), FBT_OK);
-    const fbt_command *records = nullptr;
-    std::uint32_t count        = 0;
-    fbt_poll_status status{};
-    ASSERT_EQ(fbt_commands_poll(m_engine, &records, &count, &status), FBT_OK);
-    std::println("two submits and a poll {:.3f} ms", milliseconds(std::chrono::steady_clock::now() - start).count());
-    EXPECT_EQ(count, 0u);
-    EXPECT_EQ(status.lag_steps, 2u * slice_steps) << "the poll waited for a slice";
-    EXPECT_EQ(status.queued_frames, 2u);
-    EXPECT_EQ(fbt_commands_release(m_engine), FBT_OK);
-}
-
-TEST_F(RealEngine, RefusedShutdownKeepsTheHandleAndStopsIntake)
-{
-    for (std::uint64_t update = 0; update < 4; ++update)
-    {
-        ASSERT_EQ(submit(update), FBT_OK);
-    }
-
-    const fbt_command *records = nullptr;
-    std::uint32_t count        = 0;
-    fbt_poll_status status{};
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-    while (count == 0 && std::chrono::steady_clock::now() < deadline)
-    {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        ASSERT_EQ(fbt_commands_poll(m_engine, &records, &count, &status), FBT_OK);
-        if (count > 0)
-        {
-            std::println("slice wall {:.1f} ms for {} steps", records[0].slice_wall_ms, records[0].slice_steps);
-        }
-
-        ASSERT_EQ(fbt_commands_release(m_engine), FBT_OK);
-    }
-
-    ASSERT_EQ(count, 1u) << "the second slice is now running";
-    EXPECT_EQ(fbt_engine_shutdown(m_engine, 0), FBT_WRONG_STATE);
-    fbt_stats stats{};
-    EXPECT_EQ(fbt_stats_read(m_engine, &stats), FBT_OK);
-    EXPECT_EQ(submit(4), FBT_WRONG_STATE);
-    ASSERT_EQ(fbt_engine_shutdown(m_engine, 30000), FBT_OK);
-    m_engine = nullptr;
-}
-
-TEST_F(RealEngine, FullRingRefusesAFrameAndCountsIt)
-{
-    for (std::uint64_t update = 0; update < 4; ++update)
-    {
-        ASSERT_EQ(submit(update), FBT_OK);
-    }
-
-    EXPECT_EQ(submit(4), FBT_CAPACITY);
-    fbt_stats stats{};
-    ASSERT_EQ(fbt_stats_read(m_engine, &stats), FBT_OK);
-    EXPECT_EQ(stats.frames_refused, 1u);
-    EXPECT_EQ(stats.frames_submitted, 4u);
-    EXPECT_EQ(stats.steps_owed, 4u * slice_steps) << "a refused frame owes no steps";
-    const fbt_command *records = nullptr;
-    std::uint32_t count        = 0;
-    fbt_poll_status status{};
-    ASSERT_EQ(fbt_commands_poll(m_engine, &records, &count, &status), FBT_OK);
-    EXPECT_EQ(status.frames_refused, 1u);
-    EXPECT_EQ(fbt_commands_release(m_engine), FBT_OK);
-
-    const fbt_frame_header next{4, 1, 34};
-    fbt_observation *writable = nullptr;
-    std::uint32_t capacity    = 0;
-    EXPECT_EQ(fbt_frame_wait(m_engine, nullptr, &writable, &capacity), FBT_BAD_ARGUMENT);
-    EXPECT_EQ(fbt_frame_wait(m_engine, &next, nullptr, &capacity), FBT_BAD_ARGUMENT);
-    EXPECT_EQ(fbt_frame_wait(m_engine, &next, &writable, nullptr), FBT_BAD_ARGUMENT);
-    ASSERT_EQ(fbt_frame_wait(m_engine, &next, &writable, &capacity), FBT_OK);
-    EXPECT_EQ(capacity, 8u);
-    EXPECT_NE(writable, nullptr);
-    EXPECT_EQ(fbt_frame_wait(m_engine, &next, &writable, &capacity), FBT_WRONG_STATE);
-    ASSERT_EQ(fbt_frame_submit(m_engine, 0), FBT_OK);
-    ASSERT_EQ(fbt_brains_reset_all(m_engine), FBT_OK);
-    ASSERT_EQ(fbt_stats_read(m_engine, &stats), FBT_OK);
-    EXPECT_EQ(stats.frames_submitted, 5u);
-    EXPECT_EQ(stats.frames_refused, 1u);
-    EXPECT_EQ(stats.steps_completed, 4u * slice_steps + 34);
-    EXPECT_EQ(stats.steps_owed, stats.steps_completed);
-    EXPECT_EQ(stats.commands_dropped, 0u);
-}
-
-TEST_F(RealEngine, BrainReleasedMidSliceCommandsNothing)
+TEST_F(RealEngine, ReleaseDiscardsAlreadyPublishedCommands)
 {
     ASSERT_EQ(submit(0), FBT_OK);
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    const auto stats = stats_after_one_slice();
+    ASSERT_EQ(stats.commands_published, 1u);
     ASSERT_EQ(fbt_brain_release(m_engine, brain_id), FBT_OK);
-    const fbt_stats stats = stats_after_one_slice();
-    EXPECT_EQ(stats.slices_completed, 1u) << "the slice was already running at the release";
-    EXPECT_EQ(stats.commands_published, 0u);
+
     const fbt_command *records = nullptr;
     std::uint32_t count        = 0;
     fbt_poll_status status{};
