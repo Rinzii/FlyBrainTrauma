@@ -4,12 +4,7 @@ endif ()
 
 set(FBT_METAL_CPP "" CACHE PATH "Extracted metal-cpp headers")
 if (NOT FBT_METAL_CPP)
-    include(FetchContent)
-    FetchContent_Declare(metal_cpp
-        URL https://codeload.github.com/apple/metal-cpp/tar.gz/8cdde68ae36a636c84cbb48ebcbc8f3b60251ea0
-        URL_HASH SHA256=c2f3d57088cef7264feb68c9fc552ce46e269979360db9877b16e251af368a08)
-    FetchContent_MakeAvailable(metal_cpp)
-    set(FBT_METAL_CPP "${metal_cpp_SOURCE_DIR}")
+    set(FBT_METAL_CPP "${FBT_DEPENDENCIES}/metal-cpp")
 endif ()
 
 find_program(FBT_XCRUN xcrun REQUIRED)

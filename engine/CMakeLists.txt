@@ -124,6 +124,12 @@ add_executable(fbt_data_tests
     tests/data_equivalence.cpp
     tests/test_pool.cpp
     tests/data_abi.cpp)
+if (WIN32)
+    set_source_files_properties(tests/reference/network.cpp PROPERTIES COMPILE_OPTIONS "/Od;/clang:-ffp-model=strict")
+else ()
+    set_source_files_properties(tests/reference/network.cpp PROPERTIES COMPILE_OPTIONS "-O0;-ffp-model=strict")
+endif ()
+
 target_include_directories(fbt_data_tests PRIVATE tests)
 target_link_libraries(fbt_data_tests PRIVATE fbt fbt_core gtest)
 gtest_discover_tests(fbt_data_tests EXTRA_ARGS "${FBT_GRAPH_PATH}" PROPERTIES LABELS data)

@@ -78,19 +78,20 @@ class ReleaseTests(PackageFixture):
         with self.assertRaises(ValueError):
             release.metadata(self.source, self.version, "uncommitted", False)
         with self.assertRaises(ValueError):
-            release.metadata(self.source, "0.1.6", "a" * 40, False)
-        self.assertFalse(release.metadata(self.source, self.version, "a" * 40, False)["local"])
+            release.metadata(self.source, "0.1.6", "a" * 64, False)
+        self.assertFalse(release.metadata(self.source, self.version, "a" * 64, False)["local"])
 
     def test_full_commit_ids_and_fixed_size_asset_digests(self):
         self.evidence_file()
 
-        for size in (40, 64):
-            revision = "a" * size
-            self.assertEqual(release.metadata(self.source, self.version, revision, False)["revision"], revision)
+        revision = "a" * 64
+        self.assertEqual(release.metadata(self.source, self.version, revision, False)["revision"], revision)
 
-        for revision in ("a" * 7, "a" * 39, "a" * 41, "a" * 63, "a" * 65, "g" * 64, "0" * 40, "0" * 64):
+        for revision in ("a" * 7, "a" * 40, "a" * 63, "a" * 65, "g" * 64, "A" * 64, "0" * 64):
             with self.subTest(revision=revision), self.assertRaises(ValueError):
                 release.metadata(self.source, self.version, revision, False)
+        with self.assertRaises(ValueError):
+            release.metadata(self.source, self.version, "a" * 40, True)
 
         self.evidence["native_sha256"] = "b" * 40
         self.evidence_file()
@@ -101,13 +102,13 @@ class ReleaseTests(PackageFixture):
         self.evidence["dotnet"]["fresh"] = 0
         self.evidence_file()
         with self.assertRaises(ValueError):
-            release.metadata(self.source, self.version, "a" * 40, False)
+            release.metadata(self.source, self.version, "a" * 64, False)
 
     def test_lost_replay_steps(self):
         self.evidence["replay"]["steps"] = 399
         self.evidence_file()
         with self.assertRaises(ValueError):
-            release.metadata(self.source, self.version, "a" * 40, False)
+            release.metadata(self.source, self.version, "a" * 64, False)
 
     def test_unverified_hardware(self):
         self.evidence.update(target="linux-x64-hip", platform="linux", hardware=True)
@@ -115,13 +116,13 @@ class ReleaseTests(PackageFixture):
         self.evidence["validation"]["hip"] = dict(self.evidence["validation"]["cpu"], backend=2)
         self.evidence_file()
         with self.assertRaises(ValueError):
-            release.metadata(self.source, self.version, "a" * 40, False)
+            release.metadata(self.source, self.version, "a" * 64, False)
 
     def test_metal_fallback(self):
         self.evidence.update(target="macos-x64", platform="mac", backend="metal")
         self.evidence["validation"]["auto"]["fallback"] = 3
         self.evidence_file()
-        build = release.metadata(self.source, self.version, "a" * 40, False)
+        build = release.metadata(self.source, self.version, "a" * 64, False)
         self.assertEqual(build["backend"], "metal")
         self.assertIn("Metal-CPP.txt", release.required_licenses(build))
         self.assertFalse(build["evidence"]["hardware"])
@@ -131,7 +132,7 @@ class ReleaseTests(PackageFixture):
         gpu = dict(self.evidence["validation"]["cpu"], backend=4, dispatches=8)
         self.evidence["validation"].update(auto=gpu, metal=gpu)
         self.evidence_file()
-        build = release.metadata(self.source, self.version, "a" * 40, False)
+        build = release.metadata(self.source, self.version, "a" * 64, False)
         self.assertTrue(build["evidence"]["hardware"])
 
     def test_metal_deployment_target_and_frameworks(self):

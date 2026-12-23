@@ -15,26 +15,93 @@ import bootstrap
 
 
 class DependencyTests(unittest.TestCase):
-    def test_reuse_requires_the_pinned_checkout(self):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+
+    def test_checkout_requires_sha256_but_exported_sources_need_no_git(self):
+        with patch.object(bootstrap, "ROOT", self.root), patch("bootstrap.subprocess.check_output") as git:
+            bootstrap.check_checkout()
+            git.assert_not_called()
+
+            (self.root / ".git").mkdir()
+            git.return_value = "sha1\n"
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                bootstrap.check_checkout()
+
+            git.return_value = "sha256\n"
+            bootstrap.check_checkout()
+            git.assert_called_with(["git", "rev-parse", "--show-object-format"], cwd=self.root, text=True)
+
+    def test_offline_sources_restore_missing_or_changed_files(self):
+        with patch("bootstrap.urllib.request.urlopen") as fetch:
+            bootstrap.dependencies(self.root)
+            for library in ("ccmath", "googletest", "benchmark"):
+                self.assertTrue((self.root / library / "LICENSE").is_file())
+                self.assertTrue((self.root / library / "CMakeLists.txt").is_file())
+
+            license_path = self.root / "metal-cpp/LICENSE.txt"
+            os.utime(license_path, (1, 1))
+            stamp = license_path.stat().st_mtime_ns
+            cmake = self.root / "ccmath/CMakeLists.txt"
+            original = cmake.read_bytes()
+            cmake.write_bytes(b"changed")
+
+            bootstrap.dependencies(self.root)
+            self.assertEqual(cmake.read_bytes(), original)
+            self.assertEqual(license_path.stat().st_mtime_ns, stamp)
+            fetch.assert_not_called()
+
+    def test_archive_digest_checked_before_unpacking(self):
+        name = "ccmath.tar.gz"
+        (self.root / name).write_bytes(b"truncated")
+        with patch.multiple(bootstrap, ROOT=self.root, DEPENDENCIES={name: "0" * 64}), \
+                self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+            bootstrap.dependencies(self.root / "build")
+
+    def test_dependency_entries_stay_in_their_own_directory(self):
+        for entry, kind in (("other/LICENSE", tarfile.REGTYPE), ("ccmath/../LICENSE", tarfile.REGTYPE),
+                            ("ccmath/link", tarfile.SYMTYPE), ("ccmath/a:b", tarfile.REGTYPE),
+                            ("ccmath/a\\b", tarfile.REGTYPE)):
+            with self.subTest(entry=entry):
+                source = self.root / "ccmath.tar.gz"
+                with tarfile.open(source, "w:gz") as archive:
+                    member = tarfile.TarInfo(entry)
+                    member.type = kind
+                    archive.addfile(member)
+
+                pins = {source.name: hashlib.sha256(source.read_bytes()).hexdigest()}
+                with patch.multiple(bootstrap, ROOT=self.root, DEPENDENCIES=pins), \
+                        self.assertRaisesRegex(ValueError, "Invalid dependency entry"):
+                    bootstrap.dependencies(self.root / "build")
+
+
+class WindowsToolchainTests(unittest.TestCase):
+    def test_prefer_the_visual_studio_llvm_pair_over_standalone_tools(self):
         with tempfile.TemporaryDirectory() as scratch:
-            root = Path(scratch)
-            pins = {"third_party/ccmath": bootstrap.DEPENDENCIES["third_party/ccmath"]}
-            folder = root / "third_party/ccmath"
-            folder.mkdir(parents=True)
-            with patch.multiple(bootstrap, ROOT=root, DEPENDENCIES=pins), \
-                    patch("bootstrap.subprocess.run") as fetch, patch("bootstrap.subprocess.check_output") as head:
-                with self.assertRaisesRegex(ValueError, "Incomplete dependency"):
-                    bootstrap.dependencies()
+            vc = Path(scratch) / "Visual Studio/VC"
+            llvm = vc / "Tools/Llvm/x64/bin"
+            llvm.mkdir(parents=True)
+            compiler = llvm / "clang-cl.exe"
+            linker = llvm / "lld-link.exe"
+            compiler.touch()
+            env = {"VCINSTALLDIR": str(vc), "VSCMD_ARG_TGT_ARCH": "x64", "INCLUDE": "kit", "LIB": "crt"}
+            standalone = Path(scratch) / "LLVM/bin"
 
-                (folder / ".git").mkdir()
-                (folder / "CMakeLists.txt").touch()
-                head.return_value = "a" * 40
-                with self.assertRaisesRegex(ValueError, "requires"):
-                    bootstrap.dependencies()
+            with patch.dict(os.environ, env), patch.object(bootstrap, "program", side_effect=lambda name: standalone / name) as lookup:
+                flags = bootstrap.windows_tools()
+                self.assertIn(f"-DCMAKE_CXX_COMPILER={standalone.as_posix()}/clang-cl", flags)
+                self.assertIn(f"-DCMAKE_LINKER={standalone.as_posix()}/lld-link", flags)
+                linker.touch()
+                lookup.reset_mock()
+                flags = bootstrap.windows_tools()
+                lookup.assert_not_called()
 
-                head.return_value = pins["third_party/ccmath"][1]
-                bootstrap.dependencies()
-                fetch.assert_not_called()
+            for language in ("C", "CXX"):
+                self.assertIn(f"-DCMAKE_{language}_COMPILER={compiler.as_posix()}", flags)
+            self.assertIn(f"-DCMAKE_LINKER={linker.as_posix()}", flags)
+            self.assertIn("-DCXXFEATURECHECK_DEBUG=ON", flags)
 
 
 class BundledGraphTests(unittest.TestCase):

@@ -184,7 +184,7 @@ TEST(Conditioning, CheckpointKeysMatchBeforeRestore)
     Brain source(graph, 832, wiring());
     source.advance({}, 34, {0.9, 0.3, true, {{1, 2}, 3, 0}});
     const auto bytes = Checkpoint::capture(source);
-    for (const auto offset: {4, 8, 12})
+    for (const auto offset: {4u, 8u, 12u})
     {
         auto foreign = bytes;
         foreign[offset] ^= std::byte{64};

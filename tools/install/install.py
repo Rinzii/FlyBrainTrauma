@@ -109,6 +109,13 @@ def valid_backend(target: str, backend: str) -> bool:
     return target in TARGETS and (backend == TARGETS[target][-1] or (target.startswith("macos-") and backend == "metal"))
 
 
+def valid_revision(revision, local=False) -> bool:
+    if local is True and revision == "uncommitted":
+        return True
+
+    return isinstance(revision, str) and len(revision) == 64 and HEX.issuperset(revision) and revision != "0" * 64
+
+
 def read_package(root: Path) -> tuple[dict, dict]:
     manifest = root / "SHA256SUMS"
     plain(manifest, directory=False)
@@ -130,6 +137,8 @@ def read_package(root: Path) -> tuple[dict, dict]:
     if not isinstance(build, dict) or not all(isinstance(build.get(key), str) for key in
                                               ("target", "version", "game_version", "backend")):
         raise InstallError("Incomplete build.json")
+    if not valid_revision(build.get("revision"), build.get("local")):
+        raise InstallError("Expected a full SHA-256 commit ID in build.json")
     if build["target"] not in TARGETS:
         raise InstallError(f"Unknown package target {build['target']}")
     numbers = build["game_version"].split(".")

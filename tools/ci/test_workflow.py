@@ -17,7 +17,7 @@ import workflow
 class WorkflowTests(unittest.TestCase):
     def setUp(self):
         self.outputs = Path(self.enterContext(tempfile.TemporaryDirectory())) / "outputs"
-        self.revision = "c" * 40
+        self.revision = "c" * 64
         self.enterContext(patch.dict(os.environ, {
             "GITHUB_OUTPUT": str(self.outputs), "DEFAULT_BRANCH": "main", "GITHUB_SHA": self.revision,
             "GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/tags/v0.1.7", "GITHUB_REPOSITORY": "team/FlyBrainTrauma",
@@ -50,11 +50,12 @@ class WorkflowTests(unittest.TestCase):
     def test_windows_pinned_toolchain_requires_linked_kernel_and_excludes_runtime(self):
         root = self.outputs.parent
         llvm = "_rocm_sdk_core/lib/llvm"
-        files = ["bin/clang++.exe", "bin/clang.exe", "bin/ld.lld.exe", "lib/clang/22/include/stdint.h"]
+        files = ["bin/clang++.exe", "bin/clang.exe", "bin/lld.exe", "lib/clang/22/include/stdint.h"]
         archive = root / workflow.AMD_SDK
         with zipfile.ZipFile(archive, "x") as sdk:
             for name in files:
                 sdk.writestr(f"{llvm}/{name}", name)
+            sdk.writestr(f"{llvm}/bin/ld.lld.exe", "ld.lld.exe")
             sdk.writestr("_rocm_sdk_core/bin/amdhip64_7.dll", b"runtime")
         os.environ["GITHUB_ENV"] = str(self.outputs)
         with patch.object(workflow.bootstrap, "WORK", root), patch.object(workflow.bootstrap, "download", return_value=archive):
@@ -147,11 +148,17 @@ class WorkflowTests(unittest.TestCase):
         workflow.review()
         self.assertIn(f"revision={self.revision}", self.outputs.read_text().splitlines())
 
-    def test_reject_sha256_abbreviated_to_sha1_length(self):
-        self.commands.side_effect = None
-        self.commands.return_value = "c" * 64
+    def test_reject_sha1_before_querying_git(self):
         with self.assertRaises(ValueError):
             workflow.version_at("c" * 40, "main")
+        self.commands.assert_not_called()
+        self.ancestry.assert_not_called()
+
+    def test_reject_mismatched_commit(self):
+        self.commands.side_effect = None
+        self.commands.return_value = "d" * 64
+        with self.assertRaises(ValueError):
+            workflow.version_at(self.revision, "main")
         self.ancestry.assert_not_called()
 
     def test_fail_before_query_on_invalid_human_inputs(self):
@@ -167,7 +174,7 @@ class WorkflowTests(unittest.TestCase):
                            ("head_branch", "main"), ("head_branch", "v0.1.8")):
             with patch.dict(self.run_info, {key: value}), self.assertRaises(ValueError):
                 workflow.review()
-        with patch.object(self, "tag_commit", "e" * 40), self.assertRaises(ValueError):
+        with patch.object(self, "tag_commit", "e" * 64), self.assertRaises(ValueError):
             workflow.review()
         for self.artifacts in ([], [{"expired": True}], self.artifacts * 2):
             with self.assertRaises(ValueError):

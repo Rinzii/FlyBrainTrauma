@@ -24,8 +24,9 @@ def amd_compiler():
     archive = bootstrap.download(AMD_SDK, url, AMD_SHA256)
     prefix = "_rocm_sdk_core/lib/llvm"
     with zipfile.ZipFile(archive) as sdk:
-        for tool in ("clang++.exe", "clang.exe", "ld.lld.exe"):
+        for tool in ("clang++.exe", "clang.exe", "lld.exe"):
             sdk.extract(f"{prefix}/bin/{tool}", bootstrap.WORK)
+
         for name in sdk.namelist():
             if name.startswith(f"{prefix}/lib/clang/22/include/"):
                 sdk.extract(name, bootstrap.WORK)
@@ -54,7 +55,7 @@ def command(*args):
 def version_at(revision, branch):
     require_revision(revision)
     if command("git", "rev-parse", "--verify", f"{revision}^{{commit}}") != revision:
-        raise ValueError("Expected a full commit SHA")
+        raise ValueError("Revision does not resolve to the expected SHA-256 commit")
 
     subprocess.run(["git", "merge-base", "--is-ancestor", revision, f"refs/remotes/origin/{branch}"], check=True)
     project = ElementTree.fromstring(command("git", "show", f"{revision}:{PROJECT}"))

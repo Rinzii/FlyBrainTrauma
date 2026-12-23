@@ -13,7 +13,6 @@ namespace
     void compare_state(const fbt::ScalarNetwork &reference, const fbt::Network &packed)
     {
         ASSERT_EQ(packed.step_index(), reference.step_index());
-        ASSERT_EQ(packed.active_count(), reference.active_count());
         ASSERT_EQ(packed.total_spikes(), reference.total_spikes());
         ASSERT_TRUE(std::ranges::equal(packed.last_step_spikes(), reference.last_step_spikes()));
 
@@ -23,6 +22,8 @@ namespace
             ASSERT_EQ(std::bit_cast<std::uint32_t>(packed.current(i)), std::bit_cast<std::uint32_t>(reference.current(i))) << i;
             ASSERT_EQ(packed.spikes(i), reference.spikes(i)) << i;
         }
+
+        ASSERT_EQ(packed.active_count(), reference.active_count());
     }
 }
 
@@ -66,9 +67,13 @@ TEST(Equivalence, PreservesSpikeOrderStateAndResidualCurrent)
         reference.step();
         packed.step();
         ASSERT_TRUE(std::ranges::equal(packed.last_step_spikes(), reference.last_step_spikes()));
-        ASSERT_EQ(packed.active_count(), reference.active_count());
 
-        if (step % 50 == 49)
+        if (step == 1071)
+        {
+            EXPECT_EQ(reference.active_count(), 30578u);
+        }
+
+        if (step % 50 == 49 || step == 1071 || packed.active_count() != reference.active_count())
         {
             ASSERT_NO_FATAL_FAILURE(compare_state(reference, packed));
         }

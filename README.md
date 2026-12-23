@@ -20,7 +20,7 @@ fbt debug jobs
 <details>
 <summary>Building from source</summary>
 
-The first build uses Git to fetch the pinned dependencies. You'll also need Clang with C++23 support, CMake 3.28+, Ninja, the .NET 8 SDK, and the .NET 10 runtime.
+The source includes CCMath, GoogleTest, Google Benchmark and metal-cpp. CMake verifies their SHA-256 checksums before unpacking them. You'll need Clang with C++23 support, CMake 3.28+, Ninja, the .NET 8 SDK, and the .NET 10 runtime.
 
 Set FBT_GAME_DIR to the folder containing Barotrauma.dll and DedicatedServer.dll.
 

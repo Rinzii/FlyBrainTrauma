@@ -40,7 +40,8 @@ def make_package(root: Path, target: str, version: str = "0.1.7", *, backend: st
     platform, folder, rid, filename, default_backend = install.TARGETS[target]
     if backend is None:
         backend = default_backend
-    put(root / "build.json", json.dumps({"target": target, "backend": backend, "version": version, "game_version": "1.15.41.0"}))
+    put(root / "build.json", json.dumps({"target": target, "backend": backend, "version": version,
+                                        "game_version": "1.15.41.0", "revision": "a" * 64, "local": False}))
     for name in ("install.py", "install.sh", "Install.ps1"):
         shutil.copy2(HERE / name, root / name)
     shutil.copy2(SCRIPTS / "game_runtime.py", root / "game_runtime.py")
@@ -224,6 +225,20 @@ class InstallerTests(unittest.TestCase):
                 put(manifest, contents + line + "\n")
                 with self.assertRaises(install.InstallError):
                     self.invoke("--verify-only")
+
+    def test_revision_is_checked_even_with_new_checksums(self):
+        metadata = self.root / "build.json"
+        build = json.loads(metadata.read_text())
+        for revision in ("a" * 40, "0" * 64, "g" * 64, "uncommitted", None):
+            with self.subTest(revision=revision):
+                put(metadata, json.dumps(build | {"revision": revision}))
+                sign(self.root)
+                with self.assertRaisesRegex(install.InstallError, "SHA-256"):
+                    self.invoke("--verify-only")
+
+        put(metadata, json.dumps(build | {"revision": "uncommitted", "local": True}))
+        sign(self.root)
+        self.invoke("--verify-only")
 
     def test_wrong_binary_and_backend_even_with_new_hashes(self):
         platform, folder, rid, library, _ = install.TARGETS[self.target]

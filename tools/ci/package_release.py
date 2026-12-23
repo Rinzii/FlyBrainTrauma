@@ -41,11 +41,7 @@ def hexadecimal(value, length):
 
 
 def require_revision(revision, local=False):
-    if local and revision == "uncommitted":
-        return
-
-    require((hexadecimal(revision, 40) or hexadecimal(revision, 64)) and int(revision, 16) != 0,
-            "Expected a full commit SHA")
+    require(install.valid_revision(revision, local), "Expected a full SHA-256 commit ID")
 
 
 def metadata(source: Path, version: str, revision: str, local: bool) -> dict:

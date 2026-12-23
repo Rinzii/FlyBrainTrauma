@@ -33,30 +33,39 @@ HIP_VERSION = """#pragma once
 """
 TARGETS = ("windows-x64-cpu", "windows-x64-hip", "macos-x64", "macos-arm64", "linux-x64-cpu", "linux-x64-hip")
 DEPENDENCIES = {
-    "third_party/ccmath": ("https://github.com/Rinzii/ccmath.git", "bc04d02a6f6c1ba17a2bb0806d7b0316a870bcd7"),
-    "third_party/googletest": ("https://github.com/google/googletest.git", "063de7e9578f82b369302001269680b4b1553359"),
-    "third_party/benchmark": ("https://github.com/google/benchmark.git", "a6b4a9f00b36c19af9997d68a1cf6e0b5b3d032c"),
+    "assets/dependencies/ccmath.tar.gz": "bba23681c919a116c57b0886e9be6f228783aaad53c0b7688ae3278ebce914bd",
+    "assets/dependencies/googletest.tar.gz": "880ea2ca404a7f98ff06488ee8b36f3244409264cf3be53533e8e584868651cd",
+    "assets/dependencies/benchmark.tar.gz": "bab0451d45c77298ee138a6458d0204b6fa039c40b287e06bfb4915da394beee",
+    "assets/dependencies/metal-cpp.tar.gz": "81b889435b3ec50adf87d9ff092862706d49c4f4231de945aef21c58fe5522aa",
 }
 
 
-def dependencies() -> None:
-    for name, (url, revision) in DEPENDENCIES.items():
-        folder = ROOT / name
-        if not folder.exists():
-            folder.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(dir=folder.parent) as staging:
-                checkout = Path(staging) / folder.name
-                subprocess.run(["git", "init", "-q", "--object-format=sha1", checkout], check=True)
-                subprocess.run(["git", "fetch", "--no-tags", "--depth=1", url, revision], cwd=checkout, check=True)
-                subprocess.run(["git", "checkout", "-q", "--detach", revision], cwd=checkout, check=True)
-                checkout.rename(folder)
+def check_checkout() -> None:
+    if (ROOT / ".git").exists():
+        storage = subprocess.check_output(["git", "rev-parse", "--show-object-format"], cwd=ROOT, text=True)
+        if storage.strip() != "sha256":
+            raise ValueError("FlyBrainTrauma requires a SHA-256 Git checkout")
 
-        if not (folder / ".git").exists() or not (folder / "CMakeLists.txt").is_file():
-            raise ValueError(f"Incomplete dependency checkout in {folder}")
 
-        actual = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=folder, text=True).strip()
-        if actual != revision:
-            raise ValueError(f"{name} requires {revision}, found {actual}")
+def dependencies(destination: Path) -> None:
+    check_checkout()
+    for name, digest in DEPENDENCIES.items():
+        source = verify(ROOT / name, digest)
+        prefix = source.name.removesuffix(".tar.gz")
+        with tarfile.open(source, "r:gz") as archive:
+            for member in archive:
+                path = PurePosixPath(member.name)
+                if (not member.isfile() or not path.is_relative_to(prefix) or ".." in path.parts
+                        or "\\" in member.name or ":" in member.name):
+                    raise ValueError(f"Invalid dependency entry: {member.name}")
+
+                target = destination / path
+                content = archive.extractfile(member).read()
+                if target.is_file() and target.read_bytes() == content:
+                    continue
+
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(content)
 
 
 def verify(path: Path, expected: str) -> Path:
@@ -120,14 +129,25 @@ def msvc_environment():
     os.environ.update(environment)
 
 
+def windows_llvm() -> tuple[Path, Path]:
+    if vc := os.getenv("VCINSTALLDIR"):
+        llvm = Path(vc) / "Tools/Llvm/x64/bin"
+        compiler = llvm / "clang-cl.exe"
+        linker = llvm / "lld-link.exe"
+        if compiler.is_file() and linker.is_file():
+            return compiler, linker
+
+    return program("clang-cl"), program("lld-link")
+
+
 def windows_tools() -> list[str]:
     msvc_environment()
-    compiler = program("clang-cl").as_posix()
-    linker = program("lld-link").as_posix()
+    compiler, linker = windows_llvm()
     return [
-        f"-DCMAKE_C_COMPILER={compiler}", f"-DCMAKE_CXX_COMPILER={compiler}", f"-DCMAKE_LINKER={linker}",
+        f"-DCMAKE_C_COMPILER={compiler.as_posix()}", f"-DCMAKE_CXX_COMPILER={compiler.as_posix()}",
+        f"-DCMAKE_LINKER={linker.as_posix()}",
         "-DCMAKE_C_COMPILER_TARGET=x86_64-pc-windows-msvc", "-DCMAKE_CXX_COMPILER_TARGET=x86_64-pc-windows-msvc",
-        "-DCMAKE_DISABLE_FIND_PACKAGE_ZLIB=ON",
+        "-DCMAKE_DISABLE_FIND_PACKAGE_ZLIB=ON", "-DCXXFEATURECHECK_DEBUG=ON",
     ]
 
 
@@ -211,11 +231,11 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--graph-only", action="store_true")
-    mode.add_argument("--dependencies", action="store_true")
+    mode.add_argument("--dependencies", nargs="?", type=Path, const=WORK / "dependencies")
     mode.add_argument("--target", choices=TARGETS)
     args = parser.parse_args()
     if args.dependencies:
-        dependencies()
+        dependencies(args.dependencies)
         return
 
     path = graph()

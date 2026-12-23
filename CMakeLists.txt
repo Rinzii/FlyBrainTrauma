@@ -26,18 +26,24 @@ if (WIN32)
     add_link_options(/Brepro /DEBUG:FULL /OPT:REF /OPT:ICF /PDBALTPATH:%_PDB%)
 endif ()
 
-if (NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/source.json")
-    find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
-    execute_process(COMMAND "${Python3_EXECUTABLE}" -IB "${CMAKE_CURRENT_SOURCE_DIR}/tools/ci/bootstrap.py" --dependencies
-                    COMMAND_ERROR_IS_FATAL ANY)
-endif ()
+find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
+set(FBT_DEPENDENCIES "${CMAKE_CURRENT_BINARY_DIR}/dependencies")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    tools/ci/bootstrap.py
+    assets/dependencies/ccmath.tar.gz
+    assets/dependencies/googletest.tar.gz
+    assets/dependencies/benchmark.tar.gz
+    assets/dependencies/metal-cpp.tar.gz)
+execute_process(COMMAND "${Python3_EXECUTABLE}" -IB "${CMAKE_CURRENT_SOURCE_DIR}/tools/ci/bootstrap.py"
+                        --dependencies "${FBT_DEPENDENCIES}"
+                COMMAND_ERROR_IS_FATAL ANY)
 
-add_subdirectory(third_party/ccmath EXCLUDE_FROM_ALL)
+add_subdirectory("${FBT_DEPENDENCIES}/ccmath" third_party/ccmath EXCLUDE_FROM_ALL)
 
 set(BUILD_GMOCK OFF)
 set(INSTALL_GTEST OFF)
 set(gtest_force_shared_crt ON)
-add_subdirectory(third_party/googletest EXCLUDE_FROM_ALL SYSTEM)
+add_subdirectory("${FBT_DEPENDENCIES}/googletest" third_party/googletest EXCLUDE_FROM_ALL SYSTEM)
 
 set(BENCHMARK_ENABLE_TESTING OFF)
 set(BENCHMARK_ENABLE_GTEST_TESTS OFF)
@@ -45,7 +51,7 @@ set(BENCHMARK_ENABLE_INSTALL OFF)
 set(BENCHMARK_INSTALL_DOCS OFF)
 set(BENCHMARK_INSTALL_TOOLS OFF)
 set(BENCHMARK_ENABLE_WERROR OFF)
-add_subdirectory(third_party/benchmark EXCLUDE_FROM_ALL SYSTEM)
+add_subdirectory("${FBT_DEPENDENCIES}/benchmark" third_party/benchmark EXCLUDE_FROM_ALL SYSTEM)
 
 add_library(fbt_options INTERFACE)
 target_compile_definitions(fbt_options INTERFACE CCM_CONFIG_DETERMINISTIC)

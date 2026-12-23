@@ -47,6 +47,9 @@ def project_source(name):
                 "package/dialogue/lines.tsv", "tools/bench/FrameRecorder.cs"}:
         return True
 
+    if name in bootstrap.DEPENDENCIES:
+        return True
+
     if name.startswith(("engine/src/", "engine/include/", "engine/tests/")):
         return path.suffix in {".c", ".cpp", ".h", ".hpp", ".mm", ".metal", ".hip", ".exports", ".inc"}
     if name.startswith("engine/cmake/"):
@@ -66,16 +69,6 @@ def project_source(name):
     return path.parent.as_posix() == "release/licenses" and path.suffix == ".txt"
 
 
-def dependency_source(name):
-    if PurePosixPath(name).name == "README.md":
-        return False
-
-    return name in {"CMakeLists.txt", "LICENSE"} or name.startswith((
-        "cmake/", "src/", "include/", "googletest/CMakeLists.txt", "googletest/cmake/",
-        "googletest/include/", "googletest/src/", "googlemock/CMakeLists.txt", "googlemock/cmake/",
-        "googlemock/include/", "googlemock/src/"))
-
-
 def git_sources(folder, revision, select):
     listing = git(folder, "ls-tree", "-rz", revision).decode().split("\0")
     objects = {}
@@ -84,6 +77,7 @@ def git_sources(folder, revision, select):
         if select(name):
             mode, kind, digest = header.split()
             require(kind == "blob" and mode in ("100644", "100755"), f"Unsupported source entry {name}")
+            package.require_revision(digest)
             objects[name] = digest
     request = "".join(digest + "\n" for digest in objects.values()).encode()
     blobs = subprocess.check_output(["git", "--no-optional-locks", "-C", folder, "cat-file", "--batch"],
@@ -98,8 +92,16 @@ def git_sources(folder, revision, select):
     return files
 
 
+def verify_source_assets(files):
+    archives = {"assets/malecns-v1.0.fbg.gz": bootstrap.GRAPH_ARCHIVE_SHA256, **bootstrap.DEPENDENCIES}
+    for name, digest in archives.items():
+        require(name in files and hashlib.sha256(files[name]).hexdigest() == digest, f"Wrong source archive {name}")
+
+
 def source_files(version, revision, local):
+    package.require_revision(revision, local)
     if local:
+        bootstrap.check_checkout()
         names = git(ROOT, "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", *ROOTS)
         files = {}
         for name in filter(project_source, names.decode().split("\0")):
@@ -118,18 +120,9 @@ def source_files(version, revision, local):
                 "plugin/Core/FlyBrainTrauma.Core.csproj", "plugin/Server/FlyBrainTrauma.csproj",
                 "plugin/Client/FlyBrainTrauma.Client.csproj", "plugin/Tests/FlyBrainTrauma.Tests.csproj"}
     require(required <= files.keys(), f"Missing sources {sorted(required - files.keys())}")
-    require(hashlib.sha256(files["assets/malecns-v1.0.fbg.gz"]).hexdigest() == bootstrap.GRAPH_ARCHIVE_SHA256,
-            "Wrong source graph")
+    verify_source_assets(files)
 
-    bootstrap.dependencies()
-    pins = {name: pin for name, (_, pin) in bootstrap.DEPENDENCIES.items()}
-    for name, pin in pins.items():
-        folder = ROOT / name
-        sources = git_sources(folder, pin, dependency_source)
-        require({"CMakeLists.txt", "LICENSE"} <= sources.keys(), f"Incomplete dependency {name}")
-        files.update({name + "/" + part: content for part, content in sources.items()})
-
-    identity = {"version": version, "revision": revision, "local": local, "dependencies": pins}
+    identity = {"version": version, "revision": revision, "local": local, "dependencies": bootstrap.DEPENDENCIES}
     files["source.json"] = (json.dumps(identity, sort_keys=True, indent=2) + "\n").encode()
     files["SHA256SUMS"] = package.checksum(files)
     return files

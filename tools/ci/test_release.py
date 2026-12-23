@@ -23,8 +23,8 @@ class SourceTests(unittest.TestCase):
     def test_previous_release_uses_merged_semver(self):
         tags = b"v0.9.0\nv0.10.0\nv0.11.0-dev\nv0.11.0\nv0.12.0\n"
         with patch.object(release, "git", side_effect=[b"false", tags, b"Combine crew HUD and server\n"]) as git:
-            body = release.changes("0.11.0", "a" * 40, False)
-        self.assertIn("v0.10.0.." + "a" * 40, git.call_args.args)
+            body = release.changes("0.11.0", "a" * 64, False)
+        self.assertIn("v0.10.0.." + "a" * 64, git.call_args.args)
         self.assertIn("Combine crew HUD and server", body)
 
     def test_private_and_generated_files_excluded(self):
@@ -39,25 +39,37 @@ class SourceTests(unittest.TestCase):
     def test_source_readme_and_licenses(self):
         self.assertTrue(release.project_source("README.md"))
         self.assertTrue(release.project_source("release/NOTICE"))
-        self.assertTrue(release.dependency_source("LICENSE"))
+        self.assertTrue(release.project_source("assets/dependencies/ccmath.tar.gz"))
 
-        for name in ("README.md", "cmake/README.md", "googletest/include/gtest/internal/custom/README.md"):
-            self.assertFalse(release.dependency_source(name), name)
+        for name in ("assets/dependencies/.git/config", "assets/dependencies/other.tar.gz", "assets/dependencies/README.md"):
+            self.assertFalse(release.project_source(name), name)
 
     def test_git_sources_exact_blobs(self):
-        digest = b"a" * 40
+        digest = b"a" * 64
         listing = b"100644 blob " + digest + b"\tLICENSE\0"
         with patch.object(release, "git", return_value=listing), \
                 patch.object(release.subprocess, "check_output", return_value=digest + b" blob 4\nA\0B\n\n") as call:
-            files = release.git_sources(Path("."), "a" * 40, release.project_source)
+            files = release.git_sources(Path("."), "a" * 64, release.project_source)
         self.assertEqual(call.call_args.kwargs["input"], digest + b"\n")
         self.assertEqual(files, {"LICENSE": b"A\0B\n"})
         with patch.object(release, "git", return_value=listing.replace(b"100644", b"120000")), self.assertRaises(ValueError):
-            release.git_sources(Path("."), "a" * 40, release.project_source)
+            release.git_sources(Path("."), "a" * 64, release.project_source)
+
+        with patch.object(release, "git", return_value=listing.replace(digest, b"a" * 40)), self.assertRaisesRegex(ValueError, "SHA-256"):
+            release.git_sources(Path("."), "a" * 64, release.project_source)
+
+    def test_source_archives_must_match_their_pins(self):
+        names = ["assets/malecns-v1.0.fbg.gz", *release.bootstrap.DEPENDENCIES]
+        files = {name: (release.ROOT / name).read_bytes() for name in names}
+        release.verify_source_assets(files)
+
+        for name in names:
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "Wrong source archive"):
+                release.verify_source_assets(files | {name: b"changed"})
 
     def test_wrong_checkout_rejected(self):
-        with patch.object(release, "git", return_value=b"b" * 40), self.assertRaises(ValueError):
-            release.source_files("0.1.7", "a" * 40, False)
+        with patch.object(release, "git", return_value=b"b" * 64), self.assertRaises(ValueError):
+            release.source_files("0.1.7", "a" * 64, False)
 
 
 def fixture_source(*args):
@@ -73,7 +85,7 @@ class BundleTests(PackageFixture):
         self.target = self.evidence["target"]
         self.stem = f"FlyBrainTrauma-v{self.version}-{self.target}"
         self.args = argparse.Namespace(version="v" + self.version, input=self.input, out=self.out,
-                                       revision="a" * 40, digest=None, verify_only=False,
+                                       revision="a" * 64, digest=None, verify_only=False,
                                        local=False, expected_targets=self.target)
         self.enterContext(patch.object(release, "changes", return_value="Initial release."))
         self.enterContext(patch.object(release, "source_files", side_effect=fixture_source))
@@ -124,8 +136,14 @@ class BundleTests(PackageFixture):
         with self.assertRaises(ValueError):
             release.run(self.args)
 
+    def test_sha1_revision_rejected(self):
+        self.args.revision = "b" * 40
+        self.binary()
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            release.run(self.args)
+
     def test_other_revision(self):
-        self.binary(revision="b" * 40)
+        self.binary(revision="b" * 64)
         with self.assertRaises(ValueError):
             release.run(self.args)
 
