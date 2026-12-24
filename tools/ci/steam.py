@@ -96,6 +96,8 @@ def initialize(directory, env):
 
         if sys.platform == "darwin":
             root = root / "Library/Application Support/Steam"
+        elif sys.platform == "linux":
+            root = root / "Steam"
 
         setup = [executable, "+quit"]
         try:

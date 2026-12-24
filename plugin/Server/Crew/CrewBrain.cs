@@ -608,6 +608,7 @@ internal sealed partial class CrewBrain : IDisposable
             }
         }
 
+        uint rewarded = outcome;
         ServerCost.Begin(MeterField.Scan);
         CrewStimulus stimulus = available && walking == 0f ? work.Sense(bot, controller, engine.UpdateIndex) : default;
         ServerCost.End(MeterField.Scan);
@@ -624,6 +625,11 @@ internal sealed partial class CrewBrain : IDisposable
         {
             punishment = 3;
             outcome = witnessed ? 16u : threat ? 14u : hazard != 0 ? 13u + (hazard << 4) : outcome != 0 ? outcome : 15u;
+        }
+
+        if (outcome != rewarded)
+        {
+            reward = 0;
         }
 
         if (hazard == 4 && danger != hazard && bot.IsAssistant &&

@@ -123,6 +123,21 @@ TEST(Conditioning, BackgroundActivityIsNotARewardOrAnObservation)
     EXPECT_EQ(memory.reading().pairings, 1u);
 }
 
+TEST(Conditioning, ReinforcedOutcomesAndMovedMemoriesPresentThroughTheThrottle)
+{
+    Memory memory(wiring().mushroom);
+    const auto kenyon = [&](const Experience &input, std::uint64_t step)
+    { return static_cast<std::size_t>(std::ranges::count_if(memory.present(input, step), [](const Pulse &pulse) { return pulse.repeats == 1; })); };
+
+    constexpr auto burst = 2 * MushroomBody::pattern;
+    EXPECT_EQ(kenyon({{1, 1}}, 1000), burst);
+    EXPECT_EQ(kenyon({{2, 2}}, 1033), 0u);
+    EXPECT_EQ(kenyon({{3, 3}, 3, 0}, 1066), burst);
+    EXPECT_EQ(kenyon({{3, 3}, 0, 3}, 1099), 0u);
+    EXPECT_EQ(kenyon({{4, 4}}, 1266), burst);
+    EXPECT_EQ(kenyon({{4, 4}}, 33), burst);
+}
+
 TEST(Conditioning, RepeatedInputHabituatesAndSpacedTrainingConsolidates)
 {
     Brain animal(fbt::test::data_graph(), 227, wiring());

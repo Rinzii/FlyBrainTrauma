@@ -122,22 +122,27 @@ namespace fbt
             return {};
         }
 
+        constexpr std::uint64_t interval = 200;
+        const bool reinforced            = input.reward > 0 || input.punishment > 0;
         m_pulses.clear();
         for (std::size_t side = 0; side < 2; ++side)
         {
-            const auto cue = input.cue[side];
-            if (cue == 0 || cue != m_cue[side])
+            const auto cue     = input.cue[side];
+            const bool changed = cue != m_cue[side];
+            if (cue == 0 || changed)
             {
                 m_cue[side]             = cue;
                 m_reading.valence[side] = 0.0f;
             }
 
-            if (cue == 0 || step < m_next[side])
+            // A due step more than one interval ahead came from another network clock.
+            const bool waiting = step < m_next[side] && m_next[side] - step <= interval;
+            if (cue == 0 || (waiting && !(changed && reinforced)))
             {
                 continue;
             }
 
-            m_next[side]        = step + 200;
+            m_next[side]            = step + interval;
             m_reading.valence[side] = 0.0f;
             const auto &pool    = m_circuit->projection[side];
             const auto category = (cue - 1) % MushroomBody::categories;

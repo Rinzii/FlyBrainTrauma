@@ -28,7 +28,7 @@ class SteamTests(unittest.TestCase):
                       "consumer_app_id": 602960, "visibility": 3, "time_updated": 41}
         self.enterContext(patch.dict(os.environ, {
             "VISIBILITY": "unlisted", "CREATE": "true", "GITHUB_RUN_ATTEMPT": "1",
-            "STEAM_USERNAME": "workshop_build", "STEAM_CONFIG_VDF": base64.b64encode(b"config").decode(),
+            "STEAM_USERNAME": "flyrelay7", "STEAM_CONFIG_VDF": base64.b64encode(b"config").decode(),
             "RUNNER_TEMP": str(self.root), "GITHUB_OUTPUT": str(self.root / "output"), "HOME": str(self.root),
         }, clear=True))
         self.sleep = self.enterContext(patch("steam.time.sleep"))
@@ -49,6 +49,9 @@ class SteamTests(unittest.TestCase):
         if sys.platform == "darwin":
             settings = cwd / "Library/Application Support/Steam/config"
             self.assertFalse((cwd / "config/config.vdf").exists())
+        elif sys.platform == "linux":
+            settings = cwd / "Steam/config"
+            self.assertFalse((cwd / "config/config.vdf").exists())
         else:
             settings = cwd / "config"
 
@@ -63,7 +66,7 @@ class SteamTests(unittest.TestCase):
 
         self.assertEqual(timeout, 900)
         self.assertEqual((settings / "config.vdf").read_bytes(), b"config")
-        self.assertEqual(args[args.index("+login") + 1], "workshop_build")
+        self.assertEqual(args[args.index("+login") + 1], "flyrelay7")
         self.assertEqual(args[-1], "+quit")
         self.scratch = cwd
 
@@ -368,23 +371,23 @@ class SteamTests(unittest.TestCase):
 
     def test_setup_and_game_timeouts_retry(self):
         success = subprocess.CompletedProcess([], 0, stdout=b"")
-        timeout = subprocess.TimeoutExpired(["+login", "workshop_build"], 900, output=b"private")
+        timeout = subprocess.TimeoutExpired(["+login", "flyrelay7"], 900, output=b"private")
         self.execute.side_effect = [timeout, success, timeout, success]
         steam.run(self.root, "app_update", self.root / "Barotrauma")
         first, second, download, retry = self.execute.call_args_list
         self.assertNotEqual(first.args[0][0], second.args[0][0])
         self.assertEqual(download, retry)
-        self.assertNotIn("workshop_build", self.log.getvalue())
+        self.assertNotIn("flyrelay7", self.log.getvalue())
         self.assertNotIn("private", self.log.getvalue())
 
     def test_upload_timeout_does_not_repeat_or_print_login(self):
         self.execute.side_effect = [subprocess.CompletedProcess([], 0, stdout=b""),
-                                    subprocess.TimeoutExpired(["+login", "workshop_build"], 900, output=b"private")]
+                                    subprocess.TimeoutExpired(["+login", "flyrelay7"], 900, output=b"private")]
         with self.assertRaises(ValueError) as failure:
             self.upload()
 
         self.assertIn("Check your Workshop items", str(failure.exception))
-        self.assertNotIn("workshop_build", str(failure.exception) + self.log.getvalue())
+        self.assertNotIn("flyrelay7", str(failure.exception) + self.log.getvalue())
         self.assertNotIn("private", str(failure.exception) + self.log.getvalue())
         self.assertEqual(self.execute.call_count, 2)
 
@@ -409,12 +412,12 @@ class SteamTests(unittest.TestCase):
             with self.subTest(message=message), tempfile.TemporaryDirectory() as scratch:
                 self.execute.reset_mock()
                 self.execute.side_effect = [subprocess.CompletedProcess([], 0, stdout=b"")] + [
-                    subprocess.CompletedProcess([], 8, stdout=settings + b"workshop_build private text " + message)] * 3
+                    subprocess.CompletedProcess([], 8, stdout=settings + b"flyrelay7 private text " + message)] * 3
                 with self.assertRaisesRegex(ValueError, reason) as error:
                     steam.run(Path(scratch), "app_update", self.root / "Barotrauma")
                 self.assertIn("exit 8", str(error.exception))
                 self.assertNotIn("private text", str(error.exception) + self.log.getvalue())
-                self.assertNotIn("workshop_build", str(error.exception) + self.log.getvalue())
+                self.assertNotIn("flyrelay7", str(error.exception) + self.log.getvalue())
                 self.assertEqual(self.execute.call_count, 1 + attempts)
 
     def test_only_use_current_game_errors_from_content_log(self):

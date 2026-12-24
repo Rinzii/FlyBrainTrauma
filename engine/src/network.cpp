@@ -62,7 +62,6 @@ namespace fbt
     void Network::discharge()
     {
         clear_stimuli();
-        clear_counts();
         m_active.clear();
         m_blocks.clear();
         m_step_spikes.clear();

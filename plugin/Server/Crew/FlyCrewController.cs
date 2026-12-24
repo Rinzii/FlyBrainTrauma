@@ -339,6 +339,12 @@ internal sealed class FlyCrewController : HumanAIController
             return;
         }
 
+        if (OnBoard && current is { } held && (held.Task == CrewTask.Safety || !Aboard(held.Target)))
+        {
+            Stop();
+            return;
+        }
+
         if (Acting && current is { Idle: true } visit)
         {
             Steering = Vector2.Zero;
