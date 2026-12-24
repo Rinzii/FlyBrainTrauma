@@ -5,7 +5,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>FlyBrainTrauma.Client</AssemblyName>
     <RootNamespace>FlyBrainTrauma</RootNamespace>
-    <Version>0.1.7</Version>
+    <Version>0.1.7.2</Version>
     <Company>FlyBrainTrauma</Company>
     <EnableDynamicLoading>true</EnableDynamicLoading>
     <GameFramework Condition="Exists('$(GameDir)/MonoGame.Framework.Windows.NetStandard.dll')">MonoGame.Framework.Windows.NetStandard</GameFramework>

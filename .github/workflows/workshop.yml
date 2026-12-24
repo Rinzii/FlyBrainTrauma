@@ -1,0 +1,180 @@
+name: Publish to Steam Workshop
+run-name: FlyBrainTrauma Workshop (${{ inputs.visibility }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      visibility:
+        description: Steam Workshop visibility
+        required: true
+        type: choice
+        options:
+          - unlisted
+          - listed
+        default: unlisted
+      create:
+        description: Create a new item on the first upload only
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: steam-workshop
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: >-
+      !github.event.repository.fork &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      targets: ${{ steps.plan.outputs.targets }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: plan
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          FBT_RELEASE_TARGETS: windows-x64-cpu,linux-x64-cpu,macos-x64
+        run: python3 -IB tools/ci/workflow.py plan
+
+  package:
+    needs: plan
+    name: Build ${{ matrix.target }}
+    environment: steam-workshop
+    strategy:
+      max-parallel: 1
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.target == 'macos-x64' && 'xcode-27' || matrix.target == 'windows-x64-cpu' && 'windows-2025' || 'ubuntu-26.04' }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/toolchain
+        with:
+          target: ${{ matrix.target }}
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Install SteamCMD runtime
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y --no-install-recommends lib32gcc-s1 lib32stdc++6
+      - name: Download Barotrauma
+        id: game
+        env:
+          STEAM_USERNAME: ${{ secrets.STEAM_USERNAME }}
+          STEAM_CONFIG_VDF: ${{ secrets.STEAM_CONFIG_VDF }}
+        run: python -IB tools/ci/steam.py install
+      - name: Build and test both plugins
+        env:
+          GAME_DIR: ${{ steps.game.outputs.game }}
+          DOTNET_ROOT_X64: ${{ runner.temp }}/dotnet
+        run: |
+          python -IB tools/ci/build.py --target "$TARGET" --game-dir "$GAME_DIR"
+          python -IB tools/ci/package_release.py --input "out/ci/$TARGET" \
+            --version "$VERSION" --revision "$GITHUB_SHA" --out dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: packages-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  bundle:
+    needs: [plan, package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      digest: ${{ steps.bundle.outputs.digest }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: packages-*
+          merge-multiple: true
+          path: out/ci/releases
+      - name: Verify packages and assemble matching source
+        id: bundle
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          TARGETS: ${{ needs.plan.outputs.targets }}
+          VISIBILITY: ${{ inputs.visibility }}
+          CREATE: ${{ inputs.create }}
+        run: |
+          python3 -IB tools/ci/release.py --input out/ci/releases --out dist \
+            --version "$VERSION" --revision "$GITHUB_SHA" --expected-targets "$TARGETS"
+          digest=$(cut -d' ' -f1 dist/REVIEW.sha256)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          python3 -IB tools/ci/steam.py preview --version "$VERSION" >> "$GITHUB_STEP_SUMMARY"
+          printf '\nBuild %s at %s\n\nSHA-256 of SHA256SUMS %s\n' "$TARGETS" "$GITHUB_SHA" "$digest" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        id: upload
+        with:
+          name: workshop-review
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    needs: [plan, bundle]
+    name: Publish ${{ inputs.visibility }}
+    environment:
+      name: steam-workshop
+      url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts/${{ needs.bundle.outputs.artifact }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.bundle.outputs.artifact }}
+          merge-multiple: true
+          path: dist
+      - name: Verify the reviewed bundle and stage the mod
+        env:
+          TARGETS: ${{ needs.plan.outputs.targets }}
+          DIGEST: ${{ needs.bundle.outputs.digest }}
+        run: |
+          python3 -IB tools/ci/workshop.py --input dist --out workshop --version "$VERSION" \
+            --revision "$GITHUB_SHA" --targets "$TARGETS" --digest "$DIGEST"
+      - name: Install SteamCMD runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lib32gcc-s1 lib32stdc++6
+      - name: Upload to Barotrauma Workshop and verify visibility
+        env:
+          STEAM_USERNAME: ${{ secrets.STEAM_USERNAME }}
+          STEAM_CONFIG_VDF: ${{ secrets.STEAM_CONFIG_VDF }}
+          STEAM_WORKSHOP_ID: ${{ secrets.STEAM_WORKSHOP_ID }}
+          VISIBILITY: ${{ inputs.visibility }}
+          CREATE: ${{ inputs.create }}
+        run: python3 -IB tools/ci/steam.py publish --version "$VERSION" --content workshop

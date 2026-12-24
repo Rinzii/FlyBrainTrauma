@@ -43,39 +43,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+      - uses: ./.github/actions/toolchain
         with:
-          python-version: '3.13'
-      - name: Check the macOS SDK and Metal compiler
-        if: runner.os == 'macOS'
-        run: |
-          [[ $(sw_vers -productVersion) == 27.* ]]
-          [[ $(xcodebuild -version) == "Xcode 27"* ]]
-          [[ $(xcrun --sdk macosx --show-sdk-version) == 27.* ]]
-          if ! xcrun metal --version; then
-            xcodebuild -downloadComponent MetalToolchain
-          fi
-          xcrun --find metal
-          xcrun --find metallib
-          xcrun metal --version
-          if [[ $TARGET == macos-x64 ]]; then
-            arch -x86_64 /usr/bin/true
-          fi
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
-        env:
-          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
-        with:
-          dotnet-version: '8.0.x'
-          skip-lts-prepass: true
-          architecture: ${{ matrix.target == 'macos-arm64' && 'arm64' || 'x64' }}
-      - name: Select Linux Clang and LLD
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends lld-20
-          echo /usr/lib/llvm-20/bin >> "$GITHUB_PATH"
-          echo CC=clang-20 >> "$GITHUB_ENV"
-          echo CXX=clang++-20 >> "$GITHUB_ENV"
+          target: ${{ matrix.target }}
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         if: endsWith(matrix.target, '-hip')
         with:

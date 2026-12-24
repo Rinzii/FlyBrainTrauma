@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.28)
 
-project(FlyBrainTrauma VERSION 0.1.7 LANGUAGES C CXX)
+project(FlyBrainTrauma VERSION 0.1.7.2 LANGUAGES C CXX)
 
 if (APPLE)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "27.0")

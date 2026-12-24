@@ -38,4 +38,21 @@ python -IB tools/ci/build.py --target windows-x64-hip --game-dir "$env:FBT_GAME_
 
 </details>
 
+<details>
+<summary>Publishing to the Steam Workshop</summary>
+
+Run **Publish to Steam Workshop** from the default branch in GitHub Actions. It builds one mod for Windows and Linux x64 (CPU) and macOS x64 (Metal). It doesn't need a tag or a GitHub release.
+
+Restrict the **steam-workshop** environment to the default branch and set a required reviewer. Add these environment secrets.
+
+- **STEAM_USERNAME** is the login name of the Steam account that owns Barotrauma and the Workshop item.
+- **STEAM_CONFIG_VDF** is the Base64 encoding of that account's authorized SteamCMD config/config.vdf. Follow [Valve's CI login instructions](https://partner.steamgames.com/doc/sdk/uploading?l=english) and refresh the secret if the login expires.
+- **STEAM_WORKSHOP_ID** is the numeric ID of the existing FlyBrainTrauma item. Leave it unset for the first upload.
+
+Select **Create** only for the first upload. Check the listing in the run summary and the workshop-review artifact before approving the publish job. Save the new ID from [your Workshop files](https://steamcommunity.com/my/myworkshopfiles/?appid=602960) as STEAM_WORKSHOP_ID. If an upload fails, check there before creating another item.
+
+Each run defaults to **unlisted**, even when updating a public item. Select **listed** to make it public. GitHub build artifacts follow the repository's visibility.
+
+</details>
+
 [GPL-3.0-only](LICENSE)
