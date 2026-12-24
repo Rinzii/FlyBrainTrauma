@@ -21,6 +21,7 @@ class WorkflowTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {
             "GITHUB_OUTPUT": str(self.outputs), "DEFAULT_BRANCH": "main", "GITHUB_SHA": self.revision,
             "GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/tags/v0.1.7", "GITHUB_REPOSITORY": "team/FlyBrainTrauma",
+            "WORKSHOP_WINDOWS": "true", "WORKSHOP_MACOS": "true", "WORKSHOP_LINUX": "false",
             "RELEASE_RUN": "416", "REVIEW_DIGEST": "2" * 64,
         }, clear=True))
         self.ancestry = self.enterContext(patch("workflow.subprocess.run"))
@@ -131,10 +132,9 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.commands.call_count, 2)
 
         fields = dict(line.split("=", 1) for line in self.outputs.read_text().splitlines())
-        self.assertEqual(fields["targets"].split(","), list(workflow.bootstrap.TARGETS))
+        self.assertEqual(fields["targets"], "windows-x64-cpu,windows-x64-hip,macos-x64,macos-arm64")
         self.assertEqual(json.loads(fields["matrix"])["include"], [
             {"runner": "windows-2025", "targets": ["windows-x64-cpu", "windows-x64-hip"]},
-            {"runner": "ubuntu-26.04", "targets": ["linux-x64-cpu", "linux-x64-hip"]},
             {"runner": "xcode-27", "targets": ["macos-x64", "macos-arm64"]},
         ])
 
@@ -143,8 +143,23 @@ class WorkflowTests(unittest.TestCase):
             with self.subTest(changes=changes), patch.dict(os.environ, changes), self.assertRaises(ValueError):
                 workflow.plan(workshop=True)
 
+    def test_workshop_platform_selection(self):
+        os.environ.update(GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/main",
+                          IMMUTABLE_RELEASE="false", VISIBILITY="unlisted", GITHUB_RUN_NUMBER="42",
+                          WORKSHOP_WINDOWS="false", WORKSHOP_MACOS="false")
+        with self.assertRaisesRegex(ValueError, "Select at least one Workshop platform"):
+            workflow.plan(workshop=True)
+
+        os.environ["WORKSHOP_LINUX"] = "true"
+        workflow.plan(workshop=True)
+        fields = dict(line.split("=", 1) for line in self.outputs.read_text().splitlines())
+        self.assertEqual(fields["targets"], "linux-x64-cpu,linux-x64-hip")
+        self.assertEqual(json.loads(fields["matrix"])["include"], [
+            {"runner": "ubuntu-26.04", "targets": ["linux-x64-cpu", "linux-x64-hip"]},
+        ])
+
     def test_workshop_immutable_requires_matching_tag_and_main_dispatch(self):
-        os.environ.update(IMMUTABLE_RELEASE="true", VISIBILITY="listed")
+        os.environ.update(IMMUTABLE_RELEASE="true", VISIBILITY="listed", WORKSHOP_LINUX="true")
         with self.assertRaisesRegex(ValueError, "from main"):
             workflow.plan(workshop=True)
         self.version = "0.1.7.2"

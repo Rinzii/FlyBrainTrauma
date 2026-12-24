@@ -4,6 +4,18 @@ run-name: FlyBrainTrauma ${{ inputs.immutable_release && 'immutable release' || 
 on:
   workflow_dispatch:
     inputs:
+      windows:
+        description: Windows x64 (CPU and HIP)
+        type: boolean
+        default: true
+      macos:
+        description: macOS (Intel and Apple silicon)
+        type: boolean
+        default: true
+      linux:
+        description: Linux x64 (CPU and HIP)
+        type: boolean
+        default: false
       immutable_release:
         description: Publish an immutable GitHub Release for the matching version tag and upload it to Steam
         type: boolean
@@ -47,6 +59,9 @@ jobs:
       - id: plan
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          WORKSHOP_WINDOWS: ${{ inputs.windows }}
+          WORKSHOP_MACOS: ${{ inputs.macos }}
+          WORKSHOP_LINUX: ${{ inputs.linux }}
           IMMUTABLE_RELEASE: ${{ inputs.immutable_release }}
           VISIBILITY: ${{ inputs.visibility }}
         run: python3 -IB tools/ci/workflow.py workshop
@@ -248,7 +263,7 @@ jobs:
     environment:
       name: steam-workshop
       url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts/${{ needs.bundle.outputs.artifact }}
-    runs-on: ubuntu-24.04
+    runs-on: xcode-27
     timeout-minutes: 30
     env:
       VERSION: ${{ needs.plan.outputs.version }}
@@ -262,6 +277,9 @@ jobs:
           artifact-ids: ${{ needs.bundle.outputs.artifact }}
           merge-multiple: true
           path: dist
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.13'
       - name: Verify the reviewed bundle and stage the mod
         env:
           TARGETS: ${{ needs.plan.outputs.targets }}
@@ -270,10 +288,6 @@ jobs:
           python3 -IB tools/ci/workflow.py stamp
           python3 -IB tools/ci/workshop.py --skip-tests --input dist --out workshop --version "$VERSION" \
             --revision "$GITHUB_SHA" --targets "$TARGETS" --digest "$DIGEST"
-      - name: Install SteamCMD runtime
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends lib32gcc-s1 lib32stdc++6
       - name: Upload to Barotrauma Workshop and verify visibility
         env:
           STEAM_USERNAME: ${{ secrets.STEAM_USERNAME }}

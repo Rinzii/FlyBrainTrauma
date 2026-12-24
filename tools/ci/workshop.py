@@ -2,6 +2,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from xml.etree import ElementTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -48,6 +49,15 @@ def stage(folder, out, version, revision, targets, digest, *, skip_tests=False):
                 content[name] = merge_mac_dependencies(content[name], body, version)
             else:
                 require(content.setdefault(name, body) == body, f"Conflicting Workshop file {name} for {target}")
+
+    folders = {install.TARGETS[target][1] for target in platforms}
+    info = ElementTree.fromstring(content["PluginInfo.xml"])
+    for entry in info.findall("MainAssemblyInfo"):
+        if entry.get("platforms") not in folders:
+            info.remove(entry)
+
+    ElementTree.indent(info)
+    content["PluginInfo.xml"] = ElementTree.tostring(info, encoding="utf-8", xml_declaration=True)
 
     out.mkdir(parents=True, exist_ok=True)
     for name, body in content.items():

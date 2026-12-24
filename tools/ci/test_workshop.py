@@ -3,6 +3,7 @@ import sys
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from xml.etree import ElementTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -65,6 +66,14 @@ class WorkshopTests(unittest.TestCase):
         self.assertEqual(set(install.hashes(self.content)), set(expected))
         for name, body in expected.items():
             self.assertEqual((self.content / name).read_bytes(), body)
+
+    def test_workshop_declares_only_selected_platforms(self):
+        self.bundle("windows-x64-hip", "macos-x64", "macos-arm64")
+        self.stage()
+        info = ElementTree.parse(self.content / "PluginInfo.xml")
+        assemblies = info.findall("MainAssemblyInfo")
+        self.assertCountEqual([entry.get("platforms") for entry in assemblies], ["Windows", "Windows", "Mac", "Mac"])
+        self.assertFalse((self.content / "Linux").exists())
 
     def test_all_release_targets(self):
         targets = release.bootstrap.TARGETS

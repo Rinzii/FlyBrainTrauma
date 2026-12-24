@@ -161,12 +161,13 @@ def plan(workshop=False):
     if workshop:
         require(os.environ["GITHUB_REF"] == "refs/heads/main", "Dispatch Workshop builds from main")
         version = workshop_version(version)
-        runners = {"windows": "windows-2025", "linux": "ubuntu-26.04", "macos": "xcode-27"}
+        runners = {"windows": "windows-2025", "macos": "xcode-27", "linux": "ubuntu-26.04"}
         matrix = {"include": [
             {"runner": runner, "targets": [target for target in bootstrap.TARGETS if target.startswith(host + "-")]}
-            for host, runner in runners.items()
+            for host, runner in runners.items() if os.environ[f"WORKSHOP_{host.upper()}"] == "true"
         ]}
-        targets = ",".join(bootstrap.TARGETS)
+        require(matrix["include"], "Select at least one Workshop platform")
+        targets = ",".join(target for row in matrix["include"] for target in row["targets"])
     else:
         matrix = release_matrix(os.getenv("FBT_RELEASE_TARGETS"), os.getenv("FBT_REQUIRE_HIP_HARDWARE", ""),
                                 os.getenv("FBT_REQUIRE_METAL_HARDWARE", ""))
