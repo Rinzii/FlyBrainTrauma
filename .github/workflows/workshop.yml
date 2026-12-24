@@ -109,6 +109,12 @@ jobs:
           dotnet-version: |
             8.0.x
             10.0.x
+      - name: Cache SteamCMD and build tool downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: out/ci/downloads
+          key: workshop-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/ci/bootstrap.py', 'tools/ci/workflow.py', 'tools/ci/steam.py') }}
+          restore-keys: tools-${{ matrix.targets[1] }}-${{ hashFiles('tools/ci/bootstrap.py', 'tools/ci/workflow.py') }}
       - name: Set up AMD Clang
         if: runner.os == 'Windows'
         run: python -IB tools/ci/workflow.py windows-hip-compiler
@@ -237,8 +243,15 @@ jobs:
         run: |
           python3 -IB tools/ci/workshop.py --skip-tests --input dist --out workshop --version "$VERSION" \
             --revision "$GITHUB_SHA" --targets "$TARGETS" --digest "$DIGEST"
+      - name: Install SteamCMD runtime for Workshop verification
+        if: ${{ !inputs.create }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lib32gcc-s1 lib32stdc++6
       - name: Check the Workshop destination before publishing the release
         env:
+          STEAM_USERNAME: ${{ secrets.STEAM_USERNAME }}
+          STEAM_CONFIG_VDF: ${{ secrets.STEAM_CONFIG_VDF }}
           STEAM_WORKSHOP_ID: ${{ secrets.STEAM_WORKSHOP_ID }}
           STEAM_MAIN_WORKSHOP_ID: ${{ secrets.STEAM_MAIN_WORKSHOP_ID }}
           VISIBILITY: ${{ inputs.visibility }}
@@ -288,6 +301,11 @@ jobs:
           python3 -IB tools/ci/workflow.py stamp
           python3 -IB tools/ci/workshop.py --skip-tests --input dist --out workshop --version "$VERSION" \
             --revision "$GITHUB_SHA" --targets "$TARGETS" --digest "$DIGEST"
+      - name: Cache SteamCMD installer
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: out/ci/downloads
+          key: workshop-downloads-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/ci/bootstrap.py', 'tools/ci/workflow.py', 'tools/ci/steam.py') }}
       - name: Upload to Barotrauma Workshop and verify visibility
         env:
           STEAM_USERNAME: ${{ secrets.STEAM_USERNAME }}

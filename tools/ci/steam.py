@@ -213,6 +213,9 @@ def run(directory, command, path, *, parallel=False):
         options.extend(["+force_install_dir", path])
         commands.extend(["+app_info_update", "1", "+app_info_print", str(APP), "+app_update", str(APP), "validate"])
         content_log = root / "logs/content_log.txt"
+    elif command == "workshop_download_item":
+        options.extend(["+force_install_dir", directory])
+        commands.extend(["+workshop_download_item", str(APP), path])
     else:
         commands.extend(["+" + command, path])
 
@@ -361,7 +364,8 @@ class WorkshopChange(HTMLParser):
 def latest_change(item, title):
     url = f"https://steamcommunity.com/sharedfiles/filedetails/changelog/{item}?l=english"
     change = WorkshopChange(item)
-    with urllib.request.urlopen(url, timeout=15) as response:
+    request = urllib.request.Request(url, headers={"User-Agent": "FlyBrainTrauma Workshop publisher"})
+    with urllib.request.urlopen(request, timeout=15) as response:
         change.feed(response.read().decode("utf-8", errors="replace"))
         change.close()
 
@@ -371,17 +375,79 @@ def latest_change(item, title):
     return 0, ""
 
 
-def verify(item, visibility, previous, title, changenote):
+def installed_update(workshop, item, title, content=None):
+    metadata = install.read_vdf(workshop / f"appworkshop_{APP}.acf")["appworkshop"]
+    require(metadata["appid"] == str(APP), "Unexpected Workshop game")
+    updated = int(metadata["workshopitemsinstalled"][item]["timeupdated"])
+    folder = workshop / "content" / str(APP) / item
+    manifest = ElementTree.parse(folder / "filelist.xml").getroot()
+    sources = list(folder.glob("FlyBrainTrauma-v*-source.tar.gz"))
+    require(len(sources) == 1 and sources[0].is_file(), "Missing or ambiguous Workshop source archive")
+    version = sources[0].name.removeprefix("FlyBrainTrauma-v").removesuffix("-source.tar.gz")
+    workflow.version_number(version)
+    require(updated > 0 and manifest.tag == "contentpackage" and manifest.get("name") == TITLE
+            and manifest.get("modversion") == install.mod_version(version) and ("-main." in version) == (title == MAIN_TITLE),
+            f"Expected the existing {title} item for Barotrauma")
+
+    if content is not None:
+        require(install.hashes(folder) == install.hashes(content), "Workshop download differs from the staged files")
+
+    return updated
+
+
+def download_update(item, title, content=None):
+    print("Checking the Workshop item through SteamCMD.", flush=True)
+    with tempfile.TemporaryDirectory() as scratch:
+        directory = Path(scratch)
+        run(directory, "workshop_download_item", item)
+        manifests = list(directory.rglob(f"steamapps/workshop/appworkshop_{APP}.acf"))
+        require(len(manifests) == 1, "SteamCMD did not return a unique Workshop manifest")
+        try:
+            return installed_update(manifests[0].parent, item, title, content)
+        except (OSError, KeyError, TypeError, ValueError, ElementTree.ParseError, install.InstallError):
+            raise ValueError(f"Could not verify the downloaded {title} item for Barotrauma") from None
+
+
+def lookup(item, title, allow_notes):
+    try:
+        entry = details(item)
+    except urllib.error.HTTPError as error:
+        if error.code != 429 or not allow_notes:
+            raise
+
+        print("Steam rate limited the item API (HTTP 429). Checking change notes.", flush=True)
+    else:
+        if not allow_notes or entry != {"publishedfileid": item, "result": 9}:
+            return entry, 0, ""
+
+    updated, note = latest_change(item, title)
+    return {}, updated, note
+
+
+def verify(item, visibility, previous, title, changenote, content=None):
+    unlisted = visibility == VISIBILITY["unlisted"]
     for delay in (0, 2, 4, 8, 16, 30):
         time.sleep(delay)
         try:
-            entry = details(item)
-            if visibility == VISIBILITY["unlisted"] and entry == {"publishedfileid": item, "result": 9}:
-                updated, note = latest_change(item, title)
-                if updated > previous and note == changenote:
-                    return False
+            entry, updated, note = lookup(item, title, unlisted)
+        except urllib.error.HTTPError as error:
+            if error.code == 429 and unlisted and content is not None:
+                print("Steam rate limited change notes (HTTP 429).", flush=True)
+                time.sleep(5)
+                try:
+                    if download_update(item, title, content) > previous:
+                        return False
+                except ValueError:
+                    print("SteamCMD could not confirm the uploaded files.", flush=True)
+
+                break
+
+            continue
         except NETWORK_ERRORS:
             continue
+
+        if updated > previous and note == changenote:
+            return False
 
         if (matches(entry, item, title) and entry.get("visibility") == visibility
                 and entry.get("time_updated", 0) > previous):
@@ -412,15 +478,18 @@ def destination(fields):
     for delay in (0, 2, 4):
         time.sleep(delay)
         try:
-            entry = details(item)
-            if entry == {"publishedfileid": item, "result": 9}:
-                updated, _ = latest_change(item, title)
-                if updated:
-                    return item, updated, id_key
+            entry, updated, _ = lookup(item, title, True)
+        except urllib.error.HTTPError as error:
+            if error.code == 429:
+                print("Steam rate limited change notes (HTTP 429).", flush=True)
+                return item, download_update(item, title), id_key
 
-                continue
+            continue
         except NETWORK_ERRORS:
             continue
+
+        if updated:
+            return item, updated, id_key
 
         if entry:
             break
@@ -460,11 +529,11 @@ def publish(content, version):
               flush=True)
 
     visibility_confirmed = verify(published, int(fields["visibility"]), previous, fields.get("title", TITLE),
-                                  fields["changenote"])
+                                  fields["changenote"], content)
     if visibility_confirmed:
         print(f"Verified {fields['changenote']} on the Barotrauma Workshop ({os.environ['VISIBILITY']}).")
     else:
-        print(f"Verified {fields['changenote']} in the Barotrauma Workshop change notes.")
+        print(f"Verified {fields['changenote']} on the Barotrauma Workshop.")
         print("::warning::Unlisted visibility was requested. Steam omitted visibility from its API response. "
               "Check the visibility in your Workshop files.")
 
