@@ -34,11 +34,12 @@ def run(*command, env=None, capture=False):
         return process.stdout
 
 
-def native_build(directory: Path, target: str, graph: Path) -> Path:
+def native_build(directory: Path, target: str, graph: Path, *, skip_tests: bool = False) -> Path:
     native = directory / "native"
     run("cmake", "-S", ROOT, "-B", native, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
         "-DDOTNET_EXECUTABLE=OFF", f"-DFBT_GRAPH_PATH={graph.as_posix()}", *bootstrap.configure(target))
-    run("cmake", "--build", native, "--parallel", "4")
+    targets = ("--target", "fbt") if skip_tests else ()
+    run("cmake", "--build", native, "--parallel", "4", *targets)
 
     platform = platform_for(target)
     library = native / "engine" / game_runtime.PLATFORMS[platform][2]
@@ -154,19 +155,21 @@ def dotnet_tests(directory: Path, graph: Path, library: Path, platform: str) -> 
 
 
 def build_mods(directory: Path, game: Path, version: str, platform: str, graph: Path, library: Path,
-               mac_x64_references: bool = False) -> list[Path]:
+               mac_x64_references: bool = False, *, skip_tests: bool = False) -> list[Path]:
     property_arg = f"-p:GameDir={game}"
     server = dotnet_build(directory, "Server", "server", property_arg)
     client = dotnet_build(directory, "Client", "client", property_arg) / "FlyBrainTrauma.Client.dll"
-    smoke = dotnet_build(directory, ROOT / "tools/ci/client", "smoke", property_arg, f"-p:ClientDll={client}")
 
-    runtime = "dotnet"
-    if package.reference_platform(platform, mac_x64_references) == "mac":
-        x64 = Path(os.environ.get("DOTNET_ROOT_X64", "/usr/local/share/dotnet/x64")) / "dotnet"
-        if x64.is_file():
-            runtime = x64
+    if not skip_tests:
+        smoke = dotnet_build(directory, ROOT / "tools/ci/client", "smoke", property_arg, f"-p:ClientDll={client}")
+        runtime = "dotnet"
+        if package.reference_platform(platform, mac_x64_references) == "mac":
+            x64 = Path(os.environ.get("DOTNET_ROOT_X64", "/usr/local/share/dotnet/x64")) / "dotnet"
+            if x64.is_file():
+                runtime = x64
 
-    run(runtime, "--roll-forward", "LatestMajor", smoke / "ClientSmoke.dll", game, client)
+        run(runtime, "--roll-forward", "LatestMajor", smoke / "ClientSmoke.dll", game, client)
+
     package.assemble(server, library, graph, ROOT / "package", directory / "mods", platform,
                      client_dll=client, game_dir=game, version=version, mac_x64_references=mac_x64_references)
 
@@ -194,7 +197,9 @@ def main(argv=None) -> None:
     parser.add_argument("--target", choices=bootstrap.TARGETS, required=True)
     parser.add_argument("--game-dir", type=Path)
     parser.add_argument("--mac-x64-references", action="store_true")
-    parser.add_argument("--hardware", action="store_true")
+    tests = parser.add_mutually_exclusive_group()
+    tests.add_argument("--hardware", action="store_true")
+    tests.add_argument("--skip-tests", action="store_true")
     parser.add_argument("--out", type=Path, default=ROOT / "out/ci")
     parser.add_argument("--graph", type=Path, default=bootstrap.GRAPH)
     args = parser.parse_args(argv)
@@ -205,6 +210,9 @@ def main(argv=None) -> None:
 
     if args.mac_x64_references and not args.game_dir:
         parser.error("--mac-x64-references requires --game-dir")
+
+    if args.skip_tests and not args.game_dir:
+        parser.error("--skip-tests requires --game-dir")
 
     platform = platform_for(args.target)
     game_platform = package.reference_platform(platform, args.mac_x64_references)
@@ -223,25 +231,31 @@ def main(argv=None) -> None:
         shutil.copy2(graph, directory / bootstrap.GRAPH.name)
         graph = directory / bootstrap.GRAPH.name
 
-    library = native_build(directory, args.target, graph)
-    native_count = ctest(directory)
-    tools = directory / "native/tools"
-    suffix = ".exe" if platform == "windows" else ""
-    playback = replay(directory, graph, tools / ("fbt_replay" + suffix))
-    validation = validate(tools / ("fbt_validate" + suffix), graph, backend, args.hardware)
-    managed_counts = dotnet_tests(directory, graph, library, platform)
-
-    assemblies = []
-    if args.game_dir:
-        assemblies = build_mods(directory, args.game_dir, version, platform, graph, library, args.mac_x64_references)
-
+    library = native_build(directory, args.target, graph, skip_tests=args.skip_tests)
     evidence = {
         "target": args.target, "platform": platform, "game": version,
         "graph_sha256": bootstrap.GRAPH_SHA256, "native_sha256": package.sha256(library),
-        "ctest": native_count, "dotnet": managed_counts, "replay": playback,
-        "validation": validation, "hardware": args.hardware, "backend": backend,
-        "symbols": symbols(directory, library, assemblies), "mods": bool(assemblies),
+        "backend": backend,
     }
+
+    if args.skip_tests:
+        evidence["tests"] = "skipped"
+    else:
+        evidence["ctest"] = ctest(directory)
+        tools = directory / "native/tools"
+        suffix = ".exe" if platform == "windows" else ""
+        evidence["replay"] = replay(directory, graph, tools / ("fbt_replay" + suffix))
+        evidence["validation"] = validate(tools / ("fbt_validate" + suffix), graph, backend, args.hardware)
+        evidence["dotnet"] = dotnet_tests(directory, graph, library, platform)
+        evidence["hardware"] = args.hardware
+
+    assemblies = []
+    if args.game_dir:
+        assemblies = build_mods(directory, args.game_dir, version, platform, graph, library, args.mac_x64_references,
+                                skip_tests=args.skip_tests)
+
+    evidence["symbols"] = symbols(directory, library, assemblies)
+    evidence["mods"] = bool(assemblies)
 
     if game_platform != platform:
         evidence["game_platform"] = game_platform

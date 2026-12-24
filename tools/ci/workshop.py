@@ -21,10 +21,10 @@ def merge_mac_dependencies(first, second, version):
     return (json.dumps(left, indent=2, sort_keys=True) + "\n").encode()
 
 
-def stage(folder, out, version, revision, targets, digest):
+def stage(folder, out, version, revision, targets, digest, *, skip_tests=False):
     require(not install.plain(out, optional=True) or not any(out.iterdir()), "Use a fresh output directory")
     release.run(argparse.Namespace(input=folder, version=version, revision=revision, expected_targets=targets,
-                                   digest=digest, local=False, verify_only=True))
+                                   digest=digest, local=False, verify_only=True), skip_tests=skip_tests)
 
     version = version.removeprefix("v")
     stem = "FlyBrainTrauma-v" + version
@@ -65,8 +65,9 @@ def main():
     parser.add_argument("--revision", required=True)
     parser.add_argument("--targets", required=True)
     parser.add_argument("--digest", required=True)
+    parser.add_argument("--skip-tests", action="store_true")
     args = parser.parse_args()
-    stage(args.input, args.out, args.version, args.revision, args.targets, args.digest)
+    stage(args.input, args.out, args.version, args.revision, args.targets, args.digest, skip_tests=args.skip_tests)
 
 
 if __name__ == "__main__":

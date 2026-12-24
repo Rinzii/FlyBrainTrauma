@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import zipfile
 from pathlib import Path
 from xml.etree import ElementTree
@@ -32,11 +33,13 @@ def amd_compiler():
     return bootstrap.WORK / prefix / "bin/clang++.exe"
 
 
-def windows_hip():
+def windows_hip(probe=True):
     compiler = bootstrap.hip_compiler() if os.getenv("FBT_HIP_COMPILER") else amd_compiler()
-    bootstrap.WORK.mkdir(parents=True, exist_ok=True)
-    subprocess.run([sys.executable, "-I", "-B", "tools/scripts/build_kernel.py", compiler,
-                    "engine/src/sparse.hip", bootstrap.WORK / "probe.inc"], check=True)
+    if probe:
+        bootstrap.WORK.mkdir(parents=True, exist_ok=True)
+        subprocess.run([sys.executable, "-I", "-B", "tools/scripts/build_kernel.py", compiler,
+                        "engine/src/sparse.hip", bootstrap.WORK / "probe.inc"], check=True)
+
     with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as stream:
         print(f"FBT_HIP_COMPILER={compiler}", file=stream)
 
@@ -49,6 +52,46 @@ def output(**values):
 
 def command(*args):
     return subprocess.check_output(args, text=True).strip()
+
+
+def downloads_pending(jobs, current):
+    require(any(job["name"] == current for job in jobs), "Cannot identify the current Workshop build")
+
+    for job in jobs:
+        name = job["name"]
+        if not name.startswith("Build ") or name == current or job["status"] != "in_progress":
+            continue
+
+        step = "Resume Barotrauma" if name < current else "Download Barotrauma"
+        if not any(entry["name"] == step and entry["status"] == "completed" for entry in job.get("steps") or ()):
+            return True
+
+    return False
+
+
+def wait_for_steam():
+    run = os.environ["GITHUB_RUN_ID"]
+    attempt = os.environ["GITHUB_RUN_ATTEMPT"]
+    path = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{run}/attempts/{attempt}/jobs"
+    current = "Build " + " + ".join(os.environ["TARGETS"].split())
+
+    errors = 0
+    for _ in range(150):
+        try:
+            jobs = json.loads(command("gh", "api", path))["jobs"]
+        except subprocess.CalledProcessError:
+            errors += 1
+            if errors == 3:
+                raise
+        else:
+            if not downloads_pending(jobs, current):
+                return
+
+            errors = 0
+
+        time.sleep(15)
+
+    raise ValueError("Timed out waiting for the other Barotrauma downloads")
 
 
 def version_at(revision, branch):
@@ -160,7 +203,7 @@ def review():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    operations = {"plan": plan, "workshop": lambda: plan(workshop=True), "stamp": stamp,
-                  "review": review, "windows-hip": windows_hip}
+    operations = {"plan": plan, "workshop": lambda: plan(workshop=True), "stamp": stamp, "wait-for-steam": wait_for_steam,
+                  "review": review, "windows-hip": windows_hip, "windows-hip-compiler": lambda: windows_hip(probe=False)}
     parser.add_argument("operation", choices=operations)
     operations[parser.parse_args().operation]()

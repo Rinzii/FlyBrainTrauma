@@ -44,7 +44,7 @@ def require_revision(revision, local=False):
     require(install.valid_revision(revision, local), "Expected a full SHA-256 commit ID")
 
 
-def metadata(source: Path, version: str, revision: str, local: bool) -> dict:
+def metadata(source: Path, version: str, revision: str, local: bool, *, skip_tests=False) -> dict:
     require_revision(revision, local)
     project = ElementTree.parse(ROOT / "plugin/Server/FlyBrainTrauma.csproj")
     require(project.findtext(".//Version") == install.mod_version(version), "Version differs from the plugin project")
@@ -52,11 +52,14 @@ def metadata(source: Path, version: str, revision: str, local: bool) -> dict:
     install.plain(source)
     install.plain(source / "evidence.json", directory=False)
     evidence = json.loads((source / "evidence.json").read_text(encoding="utf-8"))
-    require(set(evidence) - {"backend", "game_platform"} == {"target", "platform", "game", "graph_sha256", "native_sha256", "ctest",
-                              "dotnet", "replay", "validation", "hardware", "symbols", "mods"}, "Invalid evidence keys")
+    fields = {"target", "platform", "game", "graph_sha256", "native_sha256", "symbols", "mods"}
+    fields.update({"tests"} if skip_tests else {"ctest", "dotnet", "replay", "validation", "hardware"})
+    require(set(evidence) - {"backend", "game_platform"} == fields, "Invalid evidence keys")
+
     target = evidence["target"]
     require(target in install.TARGETS, "Unknown build target")
     platform, _, _, _, default_backend = install.TARGETS[target]
+
     if "game_platform" in evidence:
         require(platform == "mac-arm64" and evidence["game_platform"] == "mac", "Invalid game reference platform")
 
@@ -66,6 +69,17 @@ def metadata(source: Path, version: str, revision: str, local: bool) -> dict:
             "Build lacks compatible game and mod evidence")
     require(evidence["graph_sha256"] == bootstrap.GRAPH_SHA256 and hexadecimal(evidence["native_sha256"], 64),
             "Invalid build digests")
+
+    if skip_tests:
+        require(evidence["tests"] == "skipped", "Expected a build with tests explicitly skipped")
+    else:
+        validate_tests(evidence, backend)
+
+    return {"target": target, "version": version, "revision": revision, "local": local, "game_version": game,
+            "backend": backend, "license": "GPL-3.0-only", "evidence": evidence}
+
+
+def validate_tests(evidence, backend):
     require(set(evidence["dotnet"]) == {"normal", "fresh"} and all(type(count) is int and count > 0
             for count in [evidence["ctest"], *evidence["dotnet"].values()]), "Missing test results")
     replay = evidence["replay"]
@@ -81,9 +95,12 @@ def metadata(source: Path, version: str, revision: str, local: bool) -> dict:
     expected = {"cpu": {(1, 0)}, "auto": {(1, reason) for reason in fallback[backend]}}
     if backend == "metal":
         expected["auto"].add((4, 0))
+
     if hardware:
         expected[backend] = {(4 if backend == "metal" else 2, 0)}
+
     require(checks.keys() == expected.keys(), "Missing backend validation")
+
     for mode, readings in checks.items():
         require(set(readings) == {"backend", "fallback", "spikes", "pairings", "dispatches"} and
                 all(type(value) is int and value >= 0 for value in readings.values()) and
@@ -91,8 +108,6 @@ def metadata(source: Path, version: str, revision: str, local: bool) -> dict:
                 (readings["dispatches"] > 0) == (readings["backend"] != 1) and
                 all(readings[key] == checks["cpu"][key] > 0 for key in ("spikes", "pairings")),
                 f"Invalid {mode} validation")
-    return {"target": target, "version": version, "revision": revision, "local": local, "game_version": game,
-            "backend": backend, "license": "GPL-3.0-only", "evidence": evidence}
 
 
 def inspect_binary(*command):
@@ -320,8 +335,8 @@ def smoke(directory: Path, path: Path, stem: str, build: dict):
     require(config.read_bytes() == original, "Rollback did not restore mod activation")
 
 
-def assemble(source: Path, version: str, revision: str, out: Path, local: bool):
-    build = metadata(source, version, revision, local)
+def assemble(source: Path, version: str, revision: str, out: Path, local: bool, *, skip_tests=False):
+    build = metadata(source, version, revision, local, skip_tests=skip_tests)
     symbols = symbol_files(source, build)
     files = mod_files(source, build) | documents(build)
     base = f"FlyBrainTrauma-v{version}-{build['target']}"
@@ -334,9 +349,13 @@ def assemble(source: Path, version: str, revision: str, out: Path, local: bool):
         if symbols:
             symbols.update(notices(files))
             outputs.append(archive(directory, base + "-symbols" + label, symbols, build))
+
         for path in outputs:
             require(not os.path.lexists(out / path.name), f"Already exists: {path.name}")
-        smoke(directory, binary, base + label, build)
+
+        if not skip_tests:
+            smoke(directory, binary, base + label, build)
+
         for path in outputs:
             os.link(path, out / path.name)
             print(out / path.name)
@@ -349,8 +368,9 @@ def main():
     parser.add_argument("--revision", required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--local", action="store_true")
+    parser.add_argument("--skip-tests", action="store_true")
     args = parser.parse_args()
-    assemble(args.input, args.version, args.revision, args.out, args.local)
+    assemble(args.input, args.version, args.revision, args.out, args.local, skip_tests=args.skip_tests)
 
 
 if __name__ == "__main__":

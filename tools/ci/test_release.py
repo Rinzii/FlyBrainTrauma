@@ -111,6 +111,26 @@ class BundleTests(PackageFixture):
         args = vars(self.args) | {"input": self.out, "out": None, "verify_only": True, "digest": digest}
         return release.run(argparse.Namespace(**args))
 
+    def test_workshop_skips_smoke_and_records_skipped_suites(self):
+        self.stage()
+        for key in ("ctest", "dotnet", "validation", "hardware", "replay"):
+            del self.evidence[key]
+
+        self.evidence["tests"] = "skipped"
+        self.evidence_file()
+        with patch.object(package, "verify_native") as inspect, patch.object(package, "smoke") as smoke:
+            package.assemble(self.source, self.version, self.args.revision, self.input, False, skip_tests=True)
+
+        inspect.assert_called_once()
+        smoke.assert_not_called()
+        digest = release.run(self.args, skip_tests=True)
+        self.assertIn("| Skipped | Skipped |", (self.out / "RELEASE.md").read_text())
+        args = vars(self.args) | {"input": self.out, "out": None, "verify_only": True, "digest": digest}
+        self.assertEqual(release.run(argparse.Namespace(**args), skip_tests=True), digest)
+
+        with self.assertRaises(ValueError):
+            self.verify(digest)
+
     def test_bundle_and_review_are_reproducible(self):
         self.binary()
         digest = release.run(self.args)

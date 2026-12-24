@@ -96,6 +96,32 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("targets=macos-x64,linux-x64-cpu", self.outputs.read_text())
         self.assertEqual(self.commands.call_count, 2)
 
+    def test_deferred_downloads_wait_only_for_steam_in_the_current_attempt(self):
+        linux, mac, windows = ("Build " + host for host in ("linux", "macos", "windows"))
+        jobs = [{"name": name, "status": "in_progress", "steps": [
+            {"name": "Download Barotrauma", "status": "completed"},
+            {"name": "Resume Barotrauma", "status": "queued"},
+        ]} for name in (windows, mac, linux)]
+
+        jobs[0]["steps"][0]["status"] = "in_progress"
+        self.assertTrue(workflow.downloads_pending(jobs, linux))
+        jobs[0]["steps"][0]["status"] = "completed"
+        self.assertFalse(workflow.downloads_pending(jobs, linux))
+        self.assertTrue(workflow.downloads_pending(jobs, mac))
+        self.assertTrue(workflow.downloads_pending(jobs, windows))
+
+        jobs[2]["steps"][1]["status"] = "completed"
+        self.assertFalse(workflow.downloads_pending(jobs, mac))
+        self.assertTrue(workflow.downloads_pending(jobs, windows))
+        jobs[1]["status"] = "completed"
+        self.assertFalse(workflow.downloads_pending(jobs, windows))
+
+        os.environ.update(GITHUB_RUN_ID="14", GITHUB_RUN_ATTEMPT="2", TARGETS="windows")
+        self.commands.side_effect = [json.dumps({"jobs": jobs})]
+        workflow.wait_for_steam()
+        self.commands.assert_called_once_with(("gh", "api", "repos/team/FlyBrainTrauma/actions/runs/14/attempts/2/jobs"),
+                                              text=True)
+
     def test_workshop_main_is_unlisted_and_numbered_per_run(self):
         self.version = "0.1.7.2"
         os.environ.update(GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/main",

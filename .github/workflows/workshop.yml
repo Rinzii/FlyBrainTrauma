@@ -55,8 +55,12 @@ jobs:
     needs: plan
     name: Build ${{ join(matrix.targets, ' + ') }}
     environment: steam-workshop
+    permissions:
+      actions: read
+      contents: read
     strategy:
-      max-parallel: 1
+      fail-fast: false
+      max-parallel: 3
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
@@ -90,22 +94,36 @@ jobs:
           dotnet-version: |
             8.0.x
             10.0.x
-      - name: Compile and link a gfx1030 kernel with AMD Clang
+      - name: Set up AMD Clang
         if: runner.os == 'Windows'
-        run: python -IB tools/ci/workflow.py windows-hip
+        run: python -IB tools/ci/workflow.py windows-hip-compiler
       - name: Install SteamCMD runtime
         if: runner.os == 'Linux'
         run: sudo apt-get install -y --no-install-recommends lib32gcc-s1 lib32stdc++6
       - name: Download Barotrauma
         id: game
+        timeout-minutes: 45
         env:
           STEAM_USERNAME: ${{ secrets.STEAM_USERNAME }}
           STEAM_CONFIG_VDF: ${{ secrets.STEAM_CONFIG_VDF }}
-        run: python -IB tools/ci/steam.py install
-      - name: Build and test both plugins
+        run: python -IB tools/ci/steam.py install --parallel
+      - name: Wait for other Steam downloads
+        if: steps.game.outputs.deferred == 'true'
+        timeout-minutes: 40
         env:
-          GAME_DIR: ${{ steps.game.outputs.game }}
-          DOTNET_ROOT_X64: ${{ runner.temp }}/dotnet
+          GH_TOKEN: ${{ github.token }}
+        run: python -IB tools/ci/workflow.py wait-for-steam
+      - name: Resume Barotrauma
+        id: resume
+        if: steps.game.outputs.deferred == 'true'
+        timeout-minutes: 35
+        env:
+          STEAM_USERNAME: ${{ secrets.STEAM_USERNAME }}
+          STEAM_CONFIG_VDF: ${{ secrets.STEAM_CONFIG_VDF }}
+        run: python -IB tools/ci/steam.py install --resume
+      - name: Build both plugins and package each target
+        env:
+          GAME_DIR: ${{ steps.resume.outputs.game || steps.game.outputs.game }}
         run: |
           python -IB tools/ci/workflow.py stamp
           for target in $TARGETS; do
@@ -114,8 +132,8 @@ jobs:
               options+=(--mac-x64-references)
             fi
 
-            python -IB tools/ci/build.py --target "$target" --game-dir "$GAME_DIR" "${options[@]}"
-            python -IB tools/ci/package_release.py --input "out/ci/$target" \
+            python -IB tools/ci/build.py --skip-tests --target "$target" --game-dir "$GAME_DIR" "${options[@]}"
+            python -IB tools/ci/package_release.py --skip-tests --input "out/ci/$target" \
               --version "$VERSION" --revision "$GITHUB_SHA" --out dist
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -152,7 +170,7 @@ jobs:
           CREATE: ${{ inputs.create }}
         run: |
           python3 -IB tools/ci/workflow.py stamp
-          python3 -IB tools/ci/release.py --input out/ci/releases --out dist \
+          python3 -IB tools/ci/release.py --skip-tests --input out/ci/releases --out dist \
             --version "$VERSION" --revision "$GITHUB_SHA" --expected-targets "$TARGETS"
           digest=$(cut -d' ' -f1 dist/REVIEW.sha256)
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
@@ -202,7 +220,7 @@ jobs:
         env:
           TARGETS: ${{ needs.plan.outputs.targets }}
         run: |
-          python3 -IB tools/ci/workshop.py --input dist --out workshop --version "$VERSION" \
+          python3 -IB tools/ci/workshop.py --skip-tests --input dist --out workshop --version "$VERSION" \
             --revision "$GITHUB_SHA" --targets "$TARGETS" --digest "$DIGEST"
       - name: Check the Workshop destination before publishing the release
         env:
@@ -250,7 +268,7 @@ jobs:
           DIGEST: ${{ needs.bundle.outputs.digest }}
         run: |
           python3 -IB tools/ci/workflow.py stamp
-          python3 -IB tools/ci/workshop.py --input dist --out workshop --version "$VERSION" \
+          python3 -IB tools/ci/workshop.py --skip-tests --input dist --out workshop --version "$VERSION" \
             --revision "$GITHUB_SHA" --targets "$TARGETS" --digest "$DIGEST"
       - name: Install SteamCMD runtime
         run: |

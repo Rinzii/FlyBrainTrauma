@@ -37,6 +37,12 @@ class BuildTests(unittest.TestCase):
 
     def test_reject_incompatible_inputs_before_build(self):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            build.main([*self.args, "--target", "macos-x64", "--skip-tests"])
+
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            build.main([*self.args, "--target", "macos-x64", "--game-dir", str(self.root), "--skip-tests", "--hardware"])
+
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             build.main([*self.args, "--target", "macos-arm64", "--mac-x64-references"])
 
         with self.assertRaisesRegex(build.game_runtime.GameError, "only for the Mac ARM64"):
@@ -57,7 +63,8 @@ class BuildTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 build.main(["--out", str(self.root), "--target", "linux-x64-cpu"])
             graph.assert_called_once_with()
-            native.assert_called_once_with(self.root / "linux-x64-cpu", "linux-x64-cpu", build.bootstrap.GRAPH)
+            native.assert_called_once_with(self.root / "linux-x64-cpu", "linux-x64-cpu", build.bootstrap.GRAPH,
+                                           skip_tests=False)
 
     def test_no_stale_or_partial_evidence(self):
         target = "windows-x64-hip"
@@ -67,10 +74,39 @@ class BuildTests(unittest.TestCase):
                 patch.object(build, "native_build", side_effect=RuntimeError) as native:
             with self.assertRaises(RuntimeError):
                 build.main([*self.args, "--target", target])
-            native.assert_called_once_with(directory, target, directory / build.bootstrap.GRAPH.name)
+            native.assert_called_once_with(directory, target, directory / build.bootstrap.GRAPH.name, skip_tests=False)
             self.assertFalse((directory / "evidence.json").exists())
             with self.assertRaises(FileExistsError):
                 build.main([*self.args, "--target", target])
+
+    def test_workshop_build_only_compiles_the_library_and_plugins(self):
+        target = "macos-arm64"
+        directory = self.root / target
+        game = self.root / "Barotrauma"
+        digest = hashlib.sha256(self.graph.read_bytes()).hexdigest()
+        with patch.object(build.bootstrap, "GRAPH_SHA256", digest), \
+                patch.object(build.bootstrap, "configure", return_value=[]), \
+                patch.object(build.game_runtime, "verify") as verify, \
+                patch.object(build.game_runtime, "check_native") as check_native, \
+                patch.object(build.package, "sha256", return_value="a" * 64), \
+                patch.object(build.package, "assemble") as assemble:
+            build.main([*self.args, "--target", target, "--game-dir", str(game), "--mac-x64-references", "--skip-tests"])
+
+        verify.assert_called_once_with(game, "mac", "1.15.41.0")
+        check_native.assert_called_once_with(directory / "native/engine/libfbt.dylib", "mac-arm64")
+        assemble.assert_called_once()
+        calls = [call.args for call in self.run_command.call_args_list]
+        self.assertEqual([args[:2] for args in calls],
+                         [("cmake", "-S"), ("cmake", "--build"), ("dotnet", "build"), ("dotnet", "build")])
+        self.assertEqual(calls[1][-2:], ("--target", "fbt"))
+        self.assertEqual([args[2] for args in calls[2:]], [build.ROOT / "plugin/Server", build.ROOT / "plugin/Client"])
+
+        evidence = json.loads((directory / "evidence.json").read_bytes())
+        self.assertEqual(evidence, {
+            "target": target, "platform": "mac-arm64", "game_platform": "mac", "game": "1.15.41.0",
+            "graph_sha256": digest, "native_sha256": "a" * 64, "backend": "metal",
+            "tests": "skipped", "symbols": [], "mods": True,
+        })
 
     def test_ctest_requires_every_case(self):
         report = self.root / "ctest.xml"

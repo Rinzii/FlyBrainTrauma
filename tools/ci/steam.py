@@ -1,7 +1,9 @@
 import argparse
 import base64
+import http.client
 import json
 import os
+import signal
 import subprocess
 import sys
 import tarfile
@@ -30,11 +32,27 @@ INSTALLERS = {
     "darwin": ("steamcmd_osx.tar.gz", "8ecc17c8988e5acadcc78e631c48490f76150f2dfaa6cf8d7b4b67b097bd753b"),
     "linux": ("steamcmd_linux.tar.gz", "cebf0046bfd08cf45da6bc094ae47aa39ebf4155e5ede41373b579b8f1071e7c"),
 }
+NETWORK_ERRORS = (urllib.error.URLError, TimeoutError, ConnectionError, http.client.IncompleteRead)
+SESSION_CONFLICT = "Another Steam login interrupted the download"
 
 
 def steamcmd(directory):
     archive, sha256 = INSTALLERS[sys.platform]
-    path = bootstrap.download(archive, f"https://steamcdn-a.akamaihd.net/client/installer/{archive}", sha256)
+    url = f"https://steamcdn-a.akamaihd.net/client/installer/{archive}"
+    for attempt in range(3):
+        try:
+            path = bootstrap.download(archive, url, sha256)
+            break
+        except NETWORK_ERRORS as error:
+            if isinstance(error, urllib.error.HTTPError) and error.code not in (408, 429, 500, 502, 503, 504):
+                raise
+
+            if attempt == 2:
+                raise
+
+            print("SteamCMD installer download interrupted. Retrying.", flush=True)
+            time.sleep(5 * (attempt + 1))
+
     if sys.platform == "win32":
         with zipfile.ZipFile(path) as packed:
             packed.extract("steamcmd.exe", directory)
@@ -47,9 +65,23 @@ def steamcmd(directory):
     return directory / "steamcmd.sh"
 
 
-def execute(executable, env, *args):
-    return subprocess.run([executable, *args, "+quit"], cwd=executable.parent, env=env,
-                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+def execute(args, env, timeout):
+    with subprocess.Popen(args, cwd=args[0].parent, env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=os.name == "posix") as process:
+        try:
+            output, _ = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            if os.name == "posix":
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            else:
+                process.kill()
+
+            raise
+
+        return subprocess.CompletedProcess(args, process.returncode, stdout=output)
 
 
 def initialize(directory, env):
@@ -58,32 +90,46 @@ def initialize(directory, env):
         root.mkdir()
         executable = steamcmd(root)
 
-        if sys.platform == "darwin":
+        if sys.platform != "win32":
             env["HOME"] = str(root)
+
+        if sys.platform == "darwin":
             root = root / "Library/Application Support/Steam"
 
-        process = execute(executable, env)
-        if process.returncode == 42 or (sys.platform == "win32" and process.returncode == 7):
-            print(f"SteamCMD setup exited with {process.returncode}. Restarting in place.", flush=True)
-            process = execute(executable, env)
+        setup = [executable, "+quit"]
+        try:
+            process = execute(setup, env, timeout=180)
+            if process.returncode == 42 or (sys.platform == "win32" and process.returncode == 7):
+                print(f"SteamCMD setup exited with {process.returncode}. Restarting in place.", flush=True)
+                process = execute(setup, env, timeout=180)
 
-        if process.returncode == 0 and b"fatal error" not in process.stdout.lower():
-            return executable, root
+            if process.returncode == 0 and b"fatal error" not in process.stdout.lower():
+                return executable, root
+
+            reason = f"exit {process.returncode}"
+        except subprocess.TimeoutExpired:
+            reason = "timed out"
 
         if not attempt:
-            print("SteamCMD setup failed. Retrying in a fresh directory.", flush=True)
+            print(f"SteamCMD setup failed ({reason}). Retrying in a fresh directory.", flush=True)
 
-    raise ValueError(f"SteamCMD setup failed (exit {process.returncode})")
+    raise ValueError(f"SteamCMD setup failed ({reason})")
 
 
-def failure(output, content_log, offset):
+def failure(output, content_log, offset, exit_code):
     output = b"\n".join(line for line in output.splitlines() if b'" = "' not in line)
-    if any(error in output for error in (b"invalid password", b"login failed", b"steam guard",
-                                         b"logon failure", b"expired login", b"two-factor")):
-        return "Steam login rejected. Check STEAM_USERNAME and refresh STEAM_CONFIG_VDF", False
+    if any(error in output for error in (b"invalid password", b"password:", b"steam guard", b"steamguard",
+                                         b"expired login", b"invalid login", b"two-factor", b"account logon denied")):
+        return "Steam login rejected. Check STEAM_USERNAME and refresh STEAM_CONFIG_VDF", 0
+
+    if b"rate limit" in output or b"too many login" in output:
+        return "Steam rate limited the login. Wait before starting another run", 0
 
     if b"access denied" in output:
-        return "Steam denied access to the requested operation", False
+        return "Steam denied access to the requested operation", 0
+
+    if b"command not found:" in output:
+        return "SteamCMD did not recognize a command", 0
 
     if content_log and content_log.is_file():
         app = f"AppID {APP} ".encode()
@@ -97,26 +143,49 @@ def failure(output, content_log, offset):
                 break
 
     if b"no subscription" in output or b"missing license" in output:
-        return "The Steam account needs a Barotrauma license", False
+        return "The Steam account needs a Barotrauma license", 0
 
-    if b"disk write" in output or b"disk space" in output:
-        return "Steam could not write to the installation drive", False
+    if b"invalid platform" in output:
+        return "Steam has no matching Barotrauma depot for this runner", 0
 
-    if any(error in output for error in (b"timeout", b"timed out", b"no connection",
-                                         b"content servers unreachable", b"missing download files")):
-        return "Steam connection or download interrupted", True
+    if b"disk write" in output or b"disk space" in output or b"file privileges" in output:
+        return "Steam could not write to the installation drive", 0
+
+    if any(error in output for error in (b"logged in elsewhere", b"session replaced", b"logonsessionreplaced",
+                                         b"loggedinelsewhere", b"logged in from another")):
+        return SESSION_CONFLICT, 30
+
+    if b"missing configuration" in output or b"missing app info" in output:
+        return "Steam did not load the Barotrauma depot configuration", 5
+
+    if any(error in output for error in (b"timeout", b"timed out", b"no connection", b"service unavailable",
+                                         b"content servers unreachable", b"missing download files", b"corrupt update files",
+                                         b"network unreachable", b"connection reset", b"servers are too busy")):
+        return "Steam connection or download interrupted", 5
+
+    if b"login failed" in output or b"logon failure" in output or b"login failure" in output:
+        return "Steam login failed. Check STEAM_USERNAME and STEAM_CONFIG_VDF", 0
 
     state, suffix, _ = output.partition(b"state is 0x")[2].partition(b" after update job")
     if suffix and 1 <= len(state) <= 8 and all(digit in b"0123456789abcdef" for digit in state):
-        return f"Barotrauma update stopped in state 0x{state.decode()}", state in (b"202", b"602")
+        return f"Barotrauma update stopped in state 0x{state.decode()}", 5 if state in (b"202", b"602") else 0
 
     if b"logging in" in output and b"waiting for user info...ok" not in output:
-        return "Steam login did not complete", False
+        return "Steam login did not complete", 0
 
-    return "SteamCMD did not complete the command", False
+    if exit_code == 5 and content_log:
+        if b"update state (" in output:
+            return "SteamCMD stopped after starting the game update", 15
+
+        if b"waiting for user info...ok" in output:
+            return "SteamCMD stopped after login before reporting download progress", 15
+
+        return "SteamCMD stopped without confirming login", 15
+
+    return "SteamCMD did not complete the command", 0
 
 
-def run(directory, command, path):
+def run(directory, command, path, *, parallel=False):
     username = os.environ.get("STEAM_USERNAME", "")
     encoded = os.environ.get("STEAM_CONFIG_VDF", "")
     require(username.isascii() and username.replace("_", "").isalnum() and encoded,
@@ -124,49 +193,73 @@ def run(directory, command, path):
     config = base64.b64decode("".join(encoded.split()), validate=True)
     require(config, "Empty SteamCMD config")
 
-    env = {key: value for key, value in os.environ.items() if not key.startswith("STEAM_")}
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith(("STEAM_", "GITHUB_", "GH_", "ACTIONS_"))}
     executable, root = initialize(directory, env)
     settings = root / "config"
     settings.mkdir(parents=True, exist_ok=True)
-    (settings / "config.vdf").write_bytes(config)
+    with tempfile.NamedTemporaryFile(dir=settings, delete=False) as stream:
+        stream.write(config)
+
+    Path(stream.name).replace(settings / "config.vdf")
 
     options = ["+@ShutdownOnFailedCommand", "1", "+@NoPromptForPassword", "1"]
     content_log = None
+    commands = ["+login", username]
     if command == "app_update":
+        options.extend(["+@sSteamCmdForcePlatformBitness", "64"])
         options.extend(["+csecManifestDownloadTimeout", "300", "+DepotDownloadProgressTimeout", "300"])
         options.extend(["+force_install_dir", path])
-        arguments = (str(APP), "validate")
+        commands.extend(["+app_info_update", "1", "+app_info_print", str(APP), "+app_update", str(APP), "validate"])
         content_log = root / "logs/content_log.txt"
     else:
-        arguments = (path,)
+        commands.extend(["+" + command, path])
 
+    args = [executable, *options, *commands, "+quit"]
     for attempt in range(3):
         offset = content_log.stat().st_size if content_log and content_log.is_file() else 0
-        process = execute(executable, env, *options, "+login", username, "+" + command, *arguments)
-        output = process.stdout.lower()
-        errors = (b"error!", b"error (", b"failed (", b"fatal error")
-        if process.returncode == 0 and not any(error in output for error in errors):
-            return
+        try:
+            process = execute(args, env, timeout=900)
+        except subprocess.TimeoutExpired:
+            status = "timed out"
+            reason, delay = "SteamCMD exceeded 15 minutes", 5
+        else:
+            output = process.stdout.lower()
+            errors = (b"error!", b"error (", b"failed (", b"fatal error", b"command not found:", b"login failure:")
+            if process.returncode == 0 and not any(error in output for error in errors):
+                return True
 
-        reason, transient = failure(output, content_log, offset)
-        if command != "app_update" or not transient or attempt == 2:
-            raise ValueError(f"SteamCMD {command} failed (exit {process.returncode}). {reason}")
+            status = f"exit {process.returncode}"
+            reason, delay = failure(output, content_log, offset, process.returncode)
+            if parallel and command == "app_update" and delay and (reason == SESSION_CONFLICT or process.returncode == 5):
+                print(f"{reason} ({status}). Waiting for the other downloads before resuming.", flush=True)
+                return False
 
-        print(f"{reason}. Retrying the Barotrauma download.", flush=True)
-        time.sleep(5 * (attempt + 1))
+        if command != "app_update" or not delay or attempt == 2:
+            message = f"SteamCMD {command} failed ({status}). {reason}"
+            if command == "workshop_build_item":
+                message += ". Check your Workshop items before retrying."
+
+            raise ValueError(message)
+
+        delay *= attempt + 1
+        print(f"{reason} ({status}). Retrying the Barotrauma download in {delay}s.", flush=True)
+        time.sleep(delay)
 
 
-def download_game():
+def download_game(parallel, resume):
     game = Path(os.environ["RUNNER_TEMP"]) / "Barotrauma"
-    game.mkdir()
+    game.mkdir(exist_ok=resume)
     with tempfile.TemporaryDirectory() as scratch:
-        run(Path(scratch), "app_update", game)
+        if not run(Path(scratch), "app_update", game, parallel=parallel):
+            workflow.output(deferred="true")
+            return
 
     if sys.platform == "darwin":
         game = game / "Barotrauma.app/Contents/MacOS"
 
     require(all((game / name).is_file() for name in ("Barotrauma.dll", "DedicatedServer.dll")),
-            "Barotrauma client or server missing")
+            "Barotrauma client or server missing. Check that the Steam account owns the game for this platform.")
     workflow.output(game=game)
 
 
@@ -208,12 +301,18 @@ def details(item):
     url = "https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/"
     form = urllib.parse.urlencode({"itemcount": 1, "publishedfileids[0]": item})
     with urllib.request.urlopen(url, form.encode(), timeout=15) as response:
-        return json.load(response)["response"]["publishedfiledetails"][0]
+        try:
+            entry = json.load(response)["response"]["publishedfiledetails"][0]
+        except (ValueError, KeyError, IndexError, TypeError):
+            return {}
+
+    return entry if isinstance(entry, dict) else {}
 
 
 def matches(entry, item, title):
     return (entry.get("result") == 1 and entry.get("publishedfileid") == item
-            and entry.get("consumer_app_id") == APP and entry.get("title") == title)
+            and entry.get("consumer_app_id") == APP and entry.get("title") == title
+            and type(entry.get("time_updated")) is int and entry["time_updated"] > 0)
 
 
 def verify(item, visibility, previous, title):
@@ -221,7 +320,7 @@ def verify(item, visibility, previous, title):
         time.sleep(delay)
         try:
             entry = details(item)
-        except (urllib.error.URLError, TimeoutError):
+        except NETWORK_ERRORS:
             continue
 
         if (matches(entry, item, title) and entry.get("visibility") == visibility
@@ -249,7 +348,19 @@ def destination(fields):
     require(valid_id(item), f"Set {id_key} to the existing item ID or choose Create for the first upload")
     require(os.environ.get("STEAM_MAIN_WORKSHOP_ID") != os.environ.get("STEAM_WORKSHOP_ID"),
             "Use separate Workshop items for main and tagged releases")
-    entry = details(item)
+
+    for delay in (0, 2, 4):
+        time.sleep(delay)
+        try:
+            entry = details(item)
+        except NETWORK_ERRORS:
+            continue
+
+        if entry:
+            break
+    else:
+        raise ValueError("Steam did not return Workshop item details. Publication stopped.")
+
     require(matches(entry, item, title), f"Expected the existing {title} item for Barotrauma")
     return item, entry["time_updated"], id_key
 
@@ -288,7 +399,10 @@ def publish(content, version):
 def main():
     parser = argparse.ArgumentParser(allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("install")
+    download = commands.add_parser("install").add_mutually_exclusive_group()
+    download.add_argument("--parallel", action="store_true")
+    download.add_argument("--resume", action="store_true")
+
     commands.add_parser("preview").add_argument("--version", required=True)
     commands.add_parser("check").add_argument("--version", required=True)
     upload = commands.add_parser("publish")
@@ -297,7 +411,7 @@ def main():
 
     args = parser.parse_args()
     if args.command == "install":
-        download_game()
+        download_game(args.parallel, args.resume)
     elif args.command == "preview":
         preview(listing(args.version))
     elif args.command == "check":

@@ -191,14 +191,14 @@ def read_archive(path):
     return files
 
 
-def validate_archive(path, version, revision, local, target, symbols):
+def validate_archive(path, version, revision, local, target, symbols, *, skip_tests=False):
     files = read_archive(path)
     encoded = files.pop("build.json")
     build = json.loads(encoded)
     with tempfile.TemporaryDirectory() as scratch:
         root = Path(scratch)
         (root / "evidence.json").write_text(json.dumps(build["evidence"]), encoding="utf-8")
-        expected = package.metadata(root, version, revision, local)
+        expected = package.metadata(root, version, revision, local, skip_tests=skip_tests)
         require(expected["target"] == target and encoded == (json.dumps(expected, indent=2, sort_keys=True) + "\n").encode(),
                 f"Incorrect build metadata in {path.name}")
         documents = package.documents(build)
@@ -222,7 +222,7 @@ def validate_archive(path, version, revision, local, target, symbols):
     return build
 
 
-def collect(folder, version, revision, local, expected_targets, reports=()):
+def collect(folder, version, revision, local, expected_targets, reports=(), *, skip_tests=False):
     install.plain(folder)
     names = {p.name for p in folder.iterdir()}
     for name in names:
@@ -236,14 +236,16 @@ def collect(folder, version, revision, local, expected_targets, reports=()):
         if binary not in names:
             continue
         names.remove(binary)
-        build = validate_archive(folder / binary, version, revision, local, target, False)
+        build = validate_archive(folder / binary, version, revision, local, target, False, skip_tests=skip_tests)
         packages[target] = build
+
         if build["evidence"]["symbols"]:
             symbols = stem + "-symbols" + suffix
             require(symbols in names, f"Missing {symbols}")
             names.remove(symbols)
-            require(validate_archive(folder / symbols, version, revision, local, target, True) == build,
-                    f"Mismatched symbol metadata for {target}")
+            symbol_build = validate_archive(folder / symbols, version, revision, local, target, True, skip_tests=skip_tests)
+            require(symbol_build == build, f"Mismatched symbol metadata for {target}")
+
     require(not names, f"Unexpected files {sorted(names)}")
     require(packages, "No validated binary packages")
     if expected_targets is not None:
@@ -282,6 +284,11 @@ def notes(version, revision, local, packages):
              "| Target | Backend | CTest | Managed | GPU |", "| --- | --- | ---: | ---: | --- |"]
     for target, build in sorted(packages.items()):
         evidence = build["evidence"]
+        if evidence.get("tests") == "skipped":
+            gpu = "CPU only" if build["backend"] == "cpu" else "GPU unverified"
+            lines.append(f"| {target} | {build['backend']} | Skipped | Skipped | {gpu} |")
+            continue
+
         gpu = "Physical device tested" if evidence["hardware"] else "GPU unverified"
         if build["backend"] == "cpu":
             gpu = "CPU only"
@@ -289,8 +296,11 @@ def notes(version, revision, local, packages):
             gpu = "CPU fallback only, GPU unverified"
         lines.append(f"| {target} | {build['backend']} | {evidence['ctest']} | {sum(evidence['dotnet'].values())} | {gpu} |")
 
-    if any(build["evidence"].get("game_platform") == "mac" for build in packages.values()):
-        lines.extend(["", "Mac ARM64 requires an ARM64 game. Plugin checks used the x64 game assemblies. "
+    mac = packages.get("macos-arm64", {}).get("evidence", {})
+    if mac.get("game_platform") == "mac":
+        references = ("The plugins were built with the x64 game assemblies." if mac.get("tests") == "skipped"
+                      else "Plugin checks used the x64 game assemblies.")
+        lines.extend(["", f"Mac ARM64 requires an ARM64 game. {references} "
                       "Use macos-x64 for the x64 game, including under Rosetta."])
 
     omitted = sorted(set(bootstrap.TARGETS) - packages.keys())
@@ -322,7 +332,7 @@ def review(folder, digest):
             (folder / "REVIEW.sha256").read_bytes() == f"{digest}  SHA256SUMS\n".encode(), "Review digest mismatch")
 
 
-def run(args):
+def run(args, *, skip_tests=False):
     version_number(args.version)
     version = args.version.removeprefix("v")
     revision = args.revision
@@ -331,7 +341,8 @@ def run(args):
     source_name = f"FlyBrainTrauma-v{version}-source{label}.tar.gz"
     if args.verify_only:
         review(args.input, args.digest)
-        packages = collect(args.input, version, revision, args.local, args.expected_targets, REPORTS | {source_name})
+        packages = collect(args.input, version, revision, args.local, args.expected_targets, REPORTS | {source_name},
+                           skip_tests=skip_tests)
         body = notes(version, revision, args.local, packages)
         require((args.input / "RELEASE.md").read_bytes() == body, "Release notes differ")
         source = source_files(version, revision, args.local)
@@ -348,7 +359,7 @@ def run(args):
         for archive in args.input.iterdir():
             install.plain(archive, directory=False)
             shutil.copyfile(archive, directory / archive.name)
-        packages = collect(directory, version, revision, args.local, args.expected_targets)
+        packages = collect(directory, version, revision, args.local, args.expected_targets, skip_tests=skip_tests)
         body = notes(version, revision, args.local, packages)
         source = source_files(version, revision, args.local)
         source_archive(directory / source_name, source)
@@ -372,6 +383,7 @@ def main():
     parser.add_argument("--version", required=True)
     parser.add_argument("--revision", required=True)
     parser.add_argument("--local", action="store_true")
+    parser.add_argument("--skip-tests", action="store_true")
     parser.add_argument("--expected-targets")
     parser.add_argument("--verify-only", action="store_true")
     parser.add_argument("--digest")
@@ -381,7 +393,7 @@ def main():
             parser.error("--verify-only requires --digest instead of --out")
     elif not args.out or args.digest:
         parser.error("Specify --out for assembly and reserve --digest for verification")
-    print(run(args))
+    print(run(args, skip_tests=args.skip_tests))
 
 
 if __name__ == "__main__":
