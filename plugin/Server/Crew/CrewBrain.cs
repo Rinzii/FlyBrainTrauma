@@ -332,7 +332,7 @@ internal sealed partial class CrewBrain : IDisposable
         bool allowed = !Muted && CrewScene.Aware(speaker) && speaker.CanSpeak && !speaker.IsLowInOxygen && speaker.SpeechImpediment < 100f &&
             GameMain.NetworkMember?.ServerSettings.DisableBotConversations != true && Messages(speaker).Count == 0;
 
-        if (danger != 0 || work.Goal?.Task is CrewTask.Safety or CrewTask.Fire or CrewTask.Shutdown)
+        if (danger != 0 || work.Goal?.Task is CrewTask.Safety or CrewTask.DivingGear or CrewTask.Fire or CrewTask.Shutdown)
         {
             context |= SpeechContext.Urgent;
         }
@@ -653,7 +653,8 @@ internal sealed partial class CrewBrain : IDisposable
             ServerCost.SpikeCount(command.SliceSpikes);
         }
 
-        Command drive = walk.StepCrew(latest.BrainId == 0 || !available ? default : latest, engine.UpdateIndex, out walking);
+        Command input = latest.BrainId == 0 || !available ? default : latest;
+        Command drive = walk.StepCrew(fly!.OnBoard ? input with { Thrust = 0f } : input, engine.UpdateIndex, out walking);
         bool fleeing = FlySpeech.Alarm(drive, seen, engine.UpdateIndex);
         if (fleeing && !alarmed)
         {
@@ -847,8 +848,9 @@ internal sealed partial class CrewBrain : IDisposable
         values[(int)Signal.Punishment] = sample.Punishment;
         values[(int)Signal.Learning] = engine.Learning ? 1 : 0;
 
+        uint flags = command.Flags | (sample.Flags & CrewStream.Discharge);
+        values[(int)Signal.RequestedAndRecovery] = CrewStream.PackRecovery(device.Requested, flags, brain.Discharges);
         values[(int)Signal.Workers] = device.Threads;
-        values[(int)Signal.Requested] = device.Requested;
         values[(int)Signal.Fallback] = device.Fallback;
         values[(int)Signal.Queued] = device.Queued;
         values[(int)Signal.WorkerMs] = device.WorkerMs;
@@ -885,6 +887,7 @@ internal sealed partial class CrewBrain : IDisposable
         string last = lastRepair == 0 ? "" : $", last #{lastRepair}";
         string error = lastFailure == null ? "" : $" (last {lastFailure})";
         return $"{bot!.Name} [{bot.Info.Job?.Prefab.Identifier}] {Job()} | {state}, MN9 {latest.ActHz:0.0} Hz, " +
+            $"brain {CrewStream.Recovery(latest.Flags, brain!.Discharges)}, " +
             $"left {Offer(work.Left)}, right {Offer(work.Right)} | {(engine.UpdateIndex - measuring) / 60f:0.0}s, " +
             $"interactions {interactions}, fixer starts {fixesStarted}, repaired +{progress:0.0} points, repairs complete {repairs}{last}, " +
             $"other completions {finished}, failed {failures}{error}";

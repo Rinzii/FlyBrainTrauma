@@ -97,6 +97,7 @@ internal static class CrewAction
     {
         return new AIObjectiveGoTo(Destination(goal), bot, manager, getDivingGearIfNeeded: !goal.Idle)
         {
+            AllowGoingOutside = bot.CurrentHull == null && bot.AIController is FlyCrewController { Regional: false },
             IsFollowOrder = goal.Task == CrewTask.Follow,
             IsWaitOrder = goal.Task == CrewTask.Wait,
             SpeakIfFails = false,
@@ -109,6 +110,8 @@ internal static class CrewAction
         return (goal.Task, goal.Target) switch
         {
             (CrewTask.Safety, _) => new AIObjectiveFindSafety(bot, manager),
+            (CrewTask.DivingGear, _) when bot.AIController is FlyCrewController { OnBoard: true } crew =>
+                DivingGear(bot, manager, crew),
             (CrewTask.Oxygen, Item gear) => OxygenSwap(bot, manager, gear),
             (CrewTask.Fire, Hull hull) => new AIObjectiveExtinguishFire(bot, hull, manager),
             (CrewTask.Leak, Gap gap) => new AIObjectiveFixLeak(gap, bot, manager),
@@ -121,6 +124,12 @@ internal static class CrewAction
             (CrewTask.Fetch, Item item) => new AIObjectiveGetItem(bot, item, manager, equip: false) { MustBeSpecificItem = true },
             _ => null
         };
+    }
+
+    private static AIObjective DivingGear(Character bot, AIObjectiveManager manager, FlyCrewController crew)
+    {
+        crew.NeedsDivingGear(bot.CurrentHull, out bool needsSuit, manager);
+        return new AIObjectiveFindDivingGear(bot, needsSuit, manager);
     }
 
     public static Item? LowOxygenGear(AICharacter bot, bool carriedOnly)

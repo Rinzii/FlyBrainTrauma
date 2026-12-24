@@ -84,7 +84,6 @@ namespace fbt
             void end_trace();
             ~Slot() { end_trace(); }
 
-            std::uint64_t spikes_before = 0;
             bool slice_muted            = false;
             // Atomic because process reads it outside the lock.
             std::atomic<bool> muted{false};

@@ -7,6 +7,7 @@ internal struct SpikeWindow
     public ulong End;
     public uint Steps;
     public uint Slices;
+    public uint Flags;
     public uint Spikes;
     public uint Giant;
     public uint LeftTurns;
@@ -37,6 +38,7 @@ internal struct SpikeWindow
         End = command.NeuralStep;
         Steps += command.SliceSteps;
         ++Slices;
+        Flags |= command.Flags;
         Spikes += command.SliceSpikes;
         Giant += command.GiantFiberSpikes;
         LeftTurns += command.TurnSpikes[0];

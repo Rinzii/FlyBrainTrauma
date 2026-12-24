@@ -30,6 +30,7 @@ internal sealed class FlyCrewController : HumanAIController
     private readonly CrewIndex index;
     public CrewScene Scene { get; private set; }
     private readonly IDictionary safety;
+    private readonly HashSet<AIObjectiveGetItem> filtered = new();
     private AIObjective? objective;
     private CrewGoal? current;
     private bool interacting;
@@ -60,6 +61,20 @@ internal sealed class FlyCrewController : HumanAIController
         objective?.GetActiveObjective() is { } active ? (active == objective ? activity.Value : active.Identifier.Value) : null;
 
     public bool Regional { get; private init; }
+    public bool OnBoard => !Regional && Character.CurrentHull != null;
+
+    private bool Interior(PathNode node) => !OnBoard ||
+        node.Waypoint.CurrentHull is { } room && room.Submarine == Character.CurrentHull.Submarine &&
+        node.Waypoint.ConnectedGap is not { IsRoomToRoom: false, ConnectedDoor: not null };
+
+    private void KeepAboard()
+    {
+        var finder = PathSteering.PathFinder;
+        var single = finder.GetSingleNodePenalty;
+        var edge = finder.GetNodePenalty;
+        finder.GetSingleNodePenalty = node => Interior(node) ? single(node) : null;
+        finder.GetNodePenalty = (from, to) => Interior(to) ? edge(from, to) : null;
+    }
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "set_ShipCommandManager")]
     private static extern void SetShipCommand(HumanAIController controller, ShipCommandManager manager);
@@ -71,7 +86,11 @@ internal sealed class FlyCrewController : HumanAIController
         try
         {
             var controller = new FlyCrewController(bot, walk, index) { Regional = regional };
-            if (regional && bot.AIController is HumanAIController { ShipCommandManager: { } command })
+            if (!regional)
+            {
+                controller.KeepAboard();
+            }
+            else if (bot.AIController is HumanAIController { ShipCommandManager: { } command })
             {
                 SetShipCommand(controller, command);
             }
@@ -175,7 +194,7 @@ internal sealed class FlyCrewController : HumanAIController
             CrewTask.Rescue => "rescue",
             CrewTask.Combat => "combat",
             CrewTask.Safety => "find safety",
-            CrewTask.Oxygen => "find diving gear",
+            CrewTask.Oxygen or CrewTask.DivingGear => "find diving gear",
             CrewTask.Operate or CrewTask.Shutdown => "operatereactor",
             CrewTask.Fetch => "getitem",
             _ => "idle"
@@ -248,6 +267,7 @@ internal sealed class FlyCrewController : HumanAIController
 
         AIObjective? previous = objective;
         objective = null;
+        filtered.Clear();
         SetCurrent(ObjectiveManager, null);
 
         if (Character.Removed || Character.IsPlayer || Character.AIController != this)
@@ -348,13 +368,71 @@ internal sealed class FlyCrewController : HumanAIController
             return;
         }
 
-        float side = current is null ? walk() : 0f;
+        float side = current is null && !OnBoard ? walk() : 0f;
         body.TargetMovement = Character.ApplyMovementLimits(new Vector2(side, 0f), body.GetCurrentSpeed(Character.CanRun));
 
         if (!body.InWater && MathF.Abs(side) > SmallestStep)
         {
             body.TargetDir = side > 0f ? Direction.Right : Direction.Left;
         }
+    }
+
+    public bool Aboard(ISpatialEntity target)
+    {
+        if (target is Gap gap)
+        {
+            return gap.Submarine == Character.CurrentHull.Submarine;
+        }
+
+        if (target is Item item && item.GetRootInventoryOwner() is { } owner)
+        {
+            target = owner;
+        }
+
+        return AIObjectiveGoTo.GetTargetHull(target) is { } room && room.Submarine == Character.CurrentHull.Submarine;
+    }
+
+    private bool InteriorWork(AIObjective active)
+    {
+        bool urgent = current is { Urgent: true };
+        switch (active)
+        {
+            case AIObjectiveFindSafety:
+                return false;
+            case AIObjectiveGoTo route:
+                if (!Aboard(route.Target))
+                {
+                    return false;
+                }
+
+                route.AllowGoingOutside = false;
+                route.IsFindDivingGearSubObjective |= urgent;
+                break;
+            case AIObjectiveGetItem fetch:
+                if (filtered.Add(fetch))
+                {
+                    var previous = fetch.ItemFilter;
+                    fetch.ItemFilter = item => (!OnBoard || Aboard(item)) && (previous?.Invoke(item) ?? true);
+                }
+
+                fetch.AllowDangerousPressure |= urgent;
+                if (fetch.TargetItem is { } target && !Aboard(target))
+                {
+                    return false;
+                }
+
+                break;
+        }
+
+        foreach (var child in active.SubObjectives)
+        {
+            if (!InteriorWork(child))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private void TickObjective(float deltaTime, AnimController body, AIObjective active)
@@ -379,6 +457,19 @@ internal sealed class FlyCrewController : HumanAIController
         SetCurrent(ObjectiveManager, active);
         active.ForceWalkTemporarily = false;
         active.Update(deltaTime);
+        if (OnBoard && !InteriorWork(active))
+        {
+            Stop(keepGoal: true);
+            Failed = true;
+            return;
+        }
+
+        if (OnBoard && PathSteering.CurrentPath is { HasOutdoorsNodes: true })
+        {
+            PathSteering.Reset();
+            PathSteering.ResetPath();
+        }
+
         if (active.CanBeCompleted && active.IsAllowed)
         {
             if (active is AIObjectiveOperateItem operation && current is { ReactorWork: true })
@@ -424,6 +515,20 @@ internal sealed class FlyCrewController : HumanAIController
         if (!body.InWater)
         {
             move.Y = Math.Clamp(move.Y, -1f, 1f);
+        }
+
+        if (OnBoard && Gap.FindAdjacent(Character.CurrentHull.ConnectedGaps, Character.WorldPosition, 40f) is { } opening)
+        {
+            Vector2 outward = opening.WorldPosition - Character.CurrentHull.WorldPosition;
+            if (opening.IsHorizontal && move.X * outward.X > 0f)
+            {
+                move.X = 0f;
+            }
+            else if (!opening.IsHorizontal && move.Y * outward.Y > 0f)
+            {
+                move.Y = 0f;
+                body.IgnorePlatforms = false;
+            }
         }
 
         bool aiming = Character.IsKeyDown(InputType.Aim);

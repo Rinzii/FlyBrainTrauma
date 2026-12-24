@@ -129,7 +129,6 @@ namespace fbt
             if (cue == 0 || cue != m_cue[side])
             {
                 m_cue[side]             = cue;
-                m_next[side]            = step;
                 m_reading.valence[side] = 0.0f;
             }
 

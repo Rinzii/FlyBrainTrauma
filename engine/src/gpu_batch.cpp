@@ -258,7 +258,7 @@ namespace fbt::gpu
         auto &brain       = *slice.brain;
         auto &net         = brain.m_network;
         auto &memory      = brain.memory();
-        const auto pulses = brain.prepare(slice.output, slice.observation, slice.stimulus);
+        const auto pulses = brain.prepare(slice.output, slice.observation, slice.stimulus, steps);
         auto *base        = static_cast<std::byte *>(m_inputs.host.get()) + index * m_layout.input_stride;
         auto *job         = reinterpret_cast<Job *>(base);
         auto *gains       = reinterpret_cast<float *>(job + 1);
@@ -324,6 +324,12 @@ namespace fbt::gpu
         }
 
         slice.output = slice.brain->finish(slice.output, slice.stimulus.experience, steps);
+
+        if (slice.output.flags & FBT_COMMAND_FLAG_DISCHARGED)
+        {
+            net.m_next_order = counters.next_order;
+            *slice.resident = {};
+        }
     }
 
     bool Batch::advance(std::span<Slice> slices, std::uint32_t steps, fbt_device &reading)

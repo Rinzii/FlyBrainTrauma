@@ -24,6 +24,7 @@ namespace fbt
         void update(std::uint32_t giant_fiber_spikes, std::uint32_t turn_left_spikes, std::uint32_t turn_right_spikes, double window_ms);
         void update_crew(double left_hz, double right_hz, double mn9_hz, double window_ms, double preference = 0.0);
         void set_muted(bool muted);
+        void settle();
 
         float thrust() const;
         float approach() const;

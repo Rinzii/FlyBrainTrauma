@@ -1120,7 +1120,6 @@ namespace fbt
     {
         slot->slice_muted = slot->muted.load(std::memory_order_relaxed);
         slot->brain->set_muted(slot->slice_muted);
-        slot->spikes_before = slot->brain->network().total_spikes();
 
         LoomingObservation observation;
         CrewStimulus crew;
@@ -1154,7 +1153,7 @@ namespace fbt
         command.binding_version = slot->config.binding_version;
         command.slot            = 0;
         command.kind            = FBT_COMMAND_SWIM;
-        command.flags           = (slot->slice_muted ? static_cast<std::uint32_t>(FBT_COMMAND_FLAG_MUTED) : 0u) |
+        command.flags           = slice.flags | (slot->slice_muted ? static_cast<std::uint32_t>(FBT_COMMAND_FLAG_MUTED) : 0u) |
                                   (slot->observation == nullptr ? static_cast<std::uint32_t>(FBT_COMMAND_FLAG_SILENT_INPUT) : 0u);
         command.thrust          = slice.thrust;
         command.turn            = slice.turn;
@@ -1167,7 +1166,7 @@ namespace fbt
         command.giant_fiber_spikes = slice.giant_fiber_spikes;
         command.turn_spikes[0]     = slice.turn_left_spikes;
         command.turn_spikes[1]     = slice.turn_right_spikes;
-        command.slice_spikes       = static_cast<std::uint32_t>(slot->brain->network().total_spikes() - slot->spikes_before);
+        command.slice_spikes       = slice.spikes;
         command.slice_steps        = frame.header.steps_owed;
         command.slice_wall_ms      = wall_ms;
         slot->command              = command;

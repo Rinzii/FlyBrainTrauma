@@ -14,7 +14,7 @@ internal readonly record struct CrewGoal(CrewTask Task, ISpatialEntity Target, f
     public bool HullBreach => Task == CrewTask.Leak && Target is Gap { IsRoomToRoom: false };
     public bool CanResume => Maintenance || Task == CrewTask.Rescue;
     public bool ReactorWork => Task == CrewTask.Operate && Target is Item item && item.GetComponent<Reactor>() != null;
-    public bool Urgent => Task is CrewTask.Safety or CrewTask.Oxygen or CrewTask.Fire or CrewTask.Leak or CrewTask.Repair or CrewTask.Rescue or
+    public bool Urgent => Task is CrewTask.Safety or CrewTask.Oxygen or CrewTask.DivingGear or CrewTask.Fire or CrewTask.Leak or CrewTask.Repair or CrewTask.Rescue or
         CrewTask.Shutdown or CrewTask.Operate;
 
     public uint Cue
@@ -132,9 +132,14 @@ internal sealed class CrewWork
 
     private bool Pursue(AICharacter bot, FlyCrewController controller, CrewGoal goal, ulong update)
     {
-        if (goal.Order != null && !controller.Scene.Orders.Contains(goal.Order))
+        if (goal.Order != null && !controller.Scene.Orders.Contains(goal.Order) || controller.OnBoard && !controller.Aboard(goal.Target))
         {
             return false;
+        }
+
+        if (goal.Task == CrewTask.DivingGear && controller.Acting)
+        {
+            return controller.OnBoard;
         }
 
         if (goal.CanResume && !CrewScene.Visible(bot, goal.Target))
@@ -187,7 +192,7 @@ internal sealed class CrewWork
             }
         }
 
-        bool progressing = Goal is { CanResume: true } or { ReactorWork: true } or { Task: CrewTask.Oxygen };
+        bool progressing = Goal is { CanResume: true } or { ReactorWork: true } or { Task: CrewTask.Oxygen or CrewTask.DivingGear or CrewTask.Fire };
         bool act = contact is { } since && CrewDrive.Sustain(command, since, update, controller.Acting, progressing, ref sustainUntil);
         if (!act && contact is { } reached && Goal is { } urgent && CanAssist(urgent, controller.Scene) &&
             CrewDrive.Stalled(command, Math.Max(reached, sustainUntil), update) && CrewSenses.StillNeeded(bot, controller, urgent))
@@ -215,11 +220,28 @@ internal sealed class CrewWork
             }
         }
 
+        int Priority(CrewGoal goal) => !controller.OnBoard ? 0 : goal.Task switch
+        {
+            CrewTask.Oxygen => 4,
+            CrewTask.DivingGear or CrewTask.Shutdown => 3,
+            CrewTask.Fire or CrewTask.Leak => 2,
+            CrewTask.Rescue when bot.IsMedic => 2,
+            CrewTask.Operate when goal.ReactorWork || goal.Order?.Option == "pumpout" => 2,
+            CrewTask.Repair => 1,
+            _ => 0
+        };
+
+        int priority = Goal is { } active ? Priority(active) : 0;
         CrewGoal? first = null;
         CrewGoal? second = null;
         foreach (CrewGoal candidate in goals)
         {
             Consider(candidate);
+        }
+
+        if (Goal is { } previous && priority > Priority(previous))
+        {
+            Stop(controller);
         }
 
         if (first is { Task: CrewTask.Oxygen })
@@ -272,7 +294,7 @@ internal sealed class CrewWork
 
         void Consider(CrewGoal candidate)
         {
-            if (CoolingDown(candidate) || controller.ClaimedByCrewmate(candidate))
+            if (controller.OnBoard && !controller.Aboard(candidate.Target) || CoolingDown(candidate) || controller.ClaimedByCrewmate(candidate))
             {
                 return;
             }
@@ -284,11 +306,24 @@ internal sealed class CrewWork
                     controller.Scene.LastVisit[room] = null;
                 }
 
-                if (current.Maintenance && !(current.Task == CrewTask.Repair && candidate.HullBreach) &&
+                if (current.Maintenance && Priority(candidate) <= Priority(current) && !(current.Task == CrewTask.Repair && candidate.HullBreach) &&
                     (candidate.Order == null || candidate.Order == current.Order))
                 {
                     return;
                 }
+            }
+
+            int rank = Priority(candidate);
+            if (rank < priority)
+            {
+                return;
+            }
+
+            if (rank > priority)
+            {
+                priority = rank;
+                first = null;
+                second = null;
             }
 
             float distance = ConvertUnits.ToSimUnits(Vector2.Distance(bot.WorldPosition, candidate.Target.WorldPosition));

@@ -23,6 +23,7 @@ namespace fbt
 
         void set_stimulus(std::span<const std::uint32_t> neurons, double rate_hz);
         void clear_stimuli();
+        void discharge();
 
         void step(std::span<const Pulse> pulses = {}, std::uint32_t offset = 0);
         void run(std::uint32_t steps, std::span<const Pulse> pulses = {}, const Memory *memory = nullptr);

@@ -62,6 +62,8 @@ namespace fbt
         float turn                       = 0.0f;
         float approach                   = 0.0f;
         float act_hz                     = 0.0f;
+        std::uint32_t spikes             = 0;
+        std::uint32_t flags              = 0;
     };
 
     class Brain
@@ -78,11 +80,21 @@ namespace fbt
     private:
         friend class Checkpoint;
         friend class gpu::Batch;
-        std::span<const Pulse> prepare(BrainSlice &slice, const LoomingObservation &observation, const CrewStimulus &crew);
+        static constexpr std::uint32_t sustained = model::steps_per_second;
+        static constexpr std::uint32_t rest      = model::steps_per_second / 4;
+        static constexpr std::uint32_t ramp      = model::steps_per_second;
+
+        std::span<const Pulse> prepare(BrainSlice &slice, const LoomingObservation &observation, const CrewStimulus &crew, std::uint32_t steps);
         BrainSlice finish(BrainSlice slice, const Experience &experience, std::uint32_t steps);
+        void regulate(BrainSlice &slice, std::uint32_t steps);
         BrainWiring m_wiring;
         Network m_network;
         Decoder m_decoder;
         Memory m_memory;
+        std::uint64_t m_spikes_before  = 0;
+        std::uint32_t m_high_steps     = 0;
+        std::uint32_t m_rest_remaining = 0;
+        std::uint32_t m_ramp_remaining = 0;
+        std::uint32_t m_exposure       = 0;
     };
 }

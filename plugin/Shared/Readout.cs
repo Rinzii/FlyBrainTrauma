@@ -61,7 +61,8 @@ internal enum CrewTask
     Socialize,
     Shutdown,
     Check,
-    Oxygen
+    Oxygen,
+    DivingGear
 }
 
 internal enum CrewPhase

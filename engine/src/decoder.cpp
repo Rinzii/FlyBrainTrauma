@@ -55,6 +55,16 @@ namespace fbt
 
     void Decoder::set_muted(bool muted) { m_muted = muted; }
 
+    void Decoder::settle()
+    {
+        m_thrust      = 0.0;
+        m_turn        = 0.0;
+        m_quiet_ms    = rearm_ms;
+        m_turn_age_ms = turn_support_ms;
+        m_approach    = 0.0;
+        m_act_hz      = 0.0;
+    }
+
     float Decoder::thrust() const { return m_muted ? 0.0f : static_cast<float>(m_thrust); }
 
     float Decoder::turn() const { return m_muted ? 0.0f : static_cast<float>(m_turn); }

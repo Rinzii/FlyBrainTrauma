@@ -32,6 +32,12 @@ internal sealed class BrainView
     public bool Waiting => sinceStep > StaleS;
     public float this[Signal signal] => HasActivity ? values[(int)signal] : 0f;
 
+    private uint RequestedAndRecovery => (uint)this[Signal.RequestedAndRecovery];
+    public uint Requested => RequestedAndRecovery & 15u;
+    public uint RecoveryFlags => (RequestedAndRecovery >> 2) & CrewStream.RecoveryMask;
+    public uint Discharges => RequestedAndRecovery >> 8;
+    public string Recovery() => CrewStream.Recovery(RecoveryFlags, Discharges) + (Discharges == ushort.MaxValue ? "+" : "");
+
     public bool IsStale => age > StaleS;
 
     public bool HasBot => !IsStale && Bot != 0 && (values.Length == (int)Readout.Goal || values.Length == (int)Readout.Escape || HasMetrics);
@@ -213,6 +219,7 @@ internal sealed class BrainView
         CrewTask.Shutdown => "Shut down reactor",
         CrewTask.Check => "Check equipment",
         CrewTask.Oxygen => "Replace oxygen tank",
+        CrewTask.DivingGear => "Find diving gear",
         _ => this[Readout.Escape] > 0f ? "Escape" : "None"
     };
 

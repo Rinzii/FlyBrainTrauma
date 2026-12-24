@@ -99,6 +99,10 @@ enum
 {
     FBT_COMMAND_FLAG_MUTED        = 1u,
     FBT_COMMAND_FLAG_SILENT_INPUT = 2u,
+    FBT_COMMAND_FLAG_OVERLOAD     = 4u,
+    FBT_COMMAND_FLAG_RESTING      = 8u,
+    FBT_COMMAND_FLAG_RECOVERING   = 16u,
+    FBT_COMMAND_FLAG_DISCHARGED   = 32u,
 };
 
 typedef struct fbt_engine_config

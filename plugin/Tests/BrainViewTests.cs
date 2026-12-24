@@ -225,7 +225,7 @@ public sealed class BrainViewTests
     {
         string[] tasks = ["Reach safety", "Put out fire", "Seal leak", "Repair equipment", "Rescue crewmate",
             "Fight threat", "Operate equipment", "Follow", "Wait", "Fetch item", "Inspect room", "Visit crewmate",
-            "Shut down reactor", "Check equipment"];
+            "Shut down reactor", "Check equipment", "Replace oxygen tank", "Find diving gear"];
         Assert.Equal(System.Enum.GetValues<CrewTask>().Length, tasks.Length);
         for (int i = 0; i < tasks.Length; ++i)
         {

@@ -50,11 +50,17 @@ internal static partial class BrainPanel
             string job = bot?.Info?.Job?.Name.Value ?? "";
             string state = waiting ? "AWAITING STEP" : view[Signal.Steps] == 0 ? "NO NEW SLICE" : $"#{frame}";
             string rate = view[Signal.Steps] > 0 ? $"{view.Rate:N0} spikes/s" : "no new sample";
+            bool recovering = view.RecoveryFlags != 0;
+            if (recovering || view.Discharges > 0)
+            {
+                rate = $"{view.Recovery()}   {rate}";
+            }
+
             string position = $"{view.Step:N0} steps";
             string title = selected ? $"* {name}" : name;
             if (lines <= 3)
             {
-                Put(0, $"{title}   {rate}", waiting ? Threat : Bright);
+                Put(0, $"{title}   {rate}", waiting ? Threat : recovering ? Amber : Bright);
                 if (lines >= 2)
                 {
                     Put(1, $"{state}   {view.TaskName()}   {view.Decides()}", Quiet);
@@ -72,7 +78,7 @@ internal static partial class BrainPanel
             Put(1, $"{view.TaskName()}   /   {view.Decides()}");
             if (lines < 7)
             {
-                Put(2, $"{rate}   {position}", ActivityInk);
+                Put(2, $"{rate}   {position}", recovering ? Amber : ActivityInk);
                 ActivityRow = 3;
                 if (lines >= 5)
                 {
@@ -88,7 +94,7 @@ internal static partial class BrainPanel
             }
 
             Put(2, Goal(view, bot), Quiet);
-            Put(3, $"Whole brain   {rate}   {view.HistorySeconds:0.0} s history", ActivityInk);
+            Put(3, $"Whole brain   {rate}   {view.HistorySeconds:0.0} s history", recovering ? Amber : ActivityInk);
             ActivityRow = 4;
             Put(5, $"Giant fiber   {view[Readout.GiantFiberHz]:0.#} Hz   peak {view.EscapePeak:0.#} Hz", Amber);
             EscapeRow = 6;

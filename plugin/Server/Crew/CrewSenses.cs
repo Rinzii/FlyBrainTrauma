@@ -12,14 +12,14 @@ internal static class CrewSenses
     {
         var scene = controller.Scene;
         float danger = Danger(bot, controller);
-        if (CrewAction.LowOxygenGear(bot, carriedOnly: danger > 0f) is { } gear)
+        if (CrewAction.LowOxygenGear(bot, carriedOnly: !controller.OnBoard && danger > 0f) is { } gear)
         {
             goals.Add(new(CrewTask.Oxygen, gear, 1f));
         }
 
         if (danger > 0f)
         {
-            goals.Add(new(CrewTask.Safety, bot, danger));
+            goals.Add(new(controller.OnBoard ? CrewTask.DivingGear : CrewTask.Safety, bot, danger));
         }
 
         foreach (Order order in scene.Orders)
@@ -72,7 +72,7 @@ internal static class CrewSenses
                 continue;
             }
 
-            if (controller.Regional && item.Submarine != bot.Submarine)
+            if (item.Submarine != bot.Submarine)
             {
                 continue;
             }
@@ -105,7 +105,7 @@ internal static class CrewSenses
                 bool electrical = Requires(item, "electrical");
                 bool mechanical = Requires(item, "mechanical");
                 bool qualified = bot.IsEngineer && electrical || bot.IsMechanic && mechanical || !electrical && !mechanical;
-                bool urgent = bot.IsMechanic && electrical || bot.IsEngineer && mechanical || item.ConditionPercentage < 35f ||
+                bool urgent = controller.OnBoard || bot.IsMechanic && electrical || bot.IsEngineer && mechanical || item.ConditionPercentage < 35f ||
                     item.GetComponent<Reactor>() != null && item.ConditionPercentage < 50f;
                 float strength = qualified ? (minor ? 0.45f : 0.61f + 0.28f * severity) : urgent ? 0.25f + 0.09f * severity : 0f;
                 Sense(CrewTask.Repair, item, strength, qualified ? null : electrical ? "electrical" : "mechanical");
@@ -152,7 +152,8 @@ internal static class CrewSenses
                 strength = task == CrewTask.Repair && request.TargetEntity == target
                     ? 1f : Math.Max(strength, OrderStrength(request));
             }
-            else if (strength <= 0f || backup != null && scene.SpecialistNear(target, backup))
+            else if (strength <= 0f || backup != null && !(controller.OnBoard && task is CrewTask.Leak or CrewTask.Repair) &&
+                scene.SpecialistNear(target, backup))
             {
                 return;
             }
@@ -262,15 +263,17 @@ internal static class CrewSenses
 
     public static bool StillNeeded(AICharacter bot, FlyCrewController controller, CrewGoal goal)
     {
-        if (!Perceived(bot, goal) || goal.Order != null && !controller.Scene.Orders.Contains(goal.Order))
+        if (controller.OnBoard && !controller.Aboard(goal.Target) || !Perceived(bot, goal) ||
+            goal.Order != null && !controller.Scene.Orders.Contains(goal.Order))
         {
             return false;
         }
 
         return goal.Task switch
         {
-            CrewTask.Safety => Danger(bot, controller) > 0f,
-            CrewTask.Oxygen => CrewAction.LowOxygenGear(bot, carriedOnly: Danger(bot, controller) > 0f) == goal.Target,
+            CrewTask.Safety => !controller.OnBoard && Danger(bot, controller) > 0f,
+            CrewTask.DivingGear => controller.OnBoard && Danger(bot, controller) > 0f,
+            CrewTask.Oxygen => CrewAction.LowOxygenGear(bot, carriedOnly: !controller.OnBoard && Danger(bot, controller) > 0f) == goal.Target,
             CrewTask.Fire => AIObjectiveExtinguishFires.IsValidTarget((Hull)goal.Target, bot),
             CrewTask.Leak => AIObjectiveFixLeaks.IsValidTarget((Gap)goal.Target, bot),
             CrewTask.Repair => RepairableBy(bot, controller, (Item)goal.Target),
@@ -292,6 +295,18 @@ internal static class CrewSenses
 
     private static float Danger(AICharacter bot, FlyCrewController controller)
     {
+        if (controller.OnBoard)
+        {
+            bool gear = controller.NeedsDivingGear(bot.CurrentHull, out bool suit, controller.ObjectiveManager);
+            if (suit && !bot.IsProtectedFromPressure)
+            {
+                return 1f;
+            }
+
+            return (gear || bot.InWater || bot.IsLowInOxygen) && bot.NeedsAir &&
+                !HumanAIController.HasDivingGear(bot, 0.01f) ? 1f : 0f;
+        }
+
         if (bot.CurrentHull is not { } hull || bot.IsLowInOxygen || hull.LethalPressure > 0f && !bot.IsProtectedFromPressure)
         {
             return 1f;

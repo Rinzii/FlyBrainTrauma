@@ -83,6 +83,7 @@ public sealed unsafe partial class BrainBatch : IDisposable
         }
 
         public Command? Latest { get; internal set; }
+        internal uint Discharges { get; private set; }
 
         internal SpikeWindow Sample()
         {
@@ -94,6 +95,11 @@ public sealed unsafe partial class BrainBatch : IDisposable
 
         internal void Receive(in Command command)
         {
+            if ((command.Flags & 32u) != 0)
+            {
+                ++Discharges;
+            }
+
             if (batch.UpdateIndex < inspectUntil)
             {
                 window.Add(command);
@@ -130,6 +136,7 @@ public sealed unsafe partial class BrainBatch : IDisposable
         {
             Since = batch.UpdateIndex;
             Latest = null;
+            Discharges = 0;
             window = default;
             Seen = null;
             Crew = default;

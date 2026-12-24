@@ -14,7 +14,7 @@ namespace fbt
         static_assert(std::endian::native == std::endian::little);
         static_assert(sizeof(Trace) == 10 * sizeof(float));
         constexpr std::uint32_t magic   = 0x4d544246;
-        constexpr std::uint32_t version = 2;
+        constexpr std::uint32_t version = 3;
 
         struct Writer
         {
@@ -134,6 +134,7 @@ namespace fbt
                           12 * static_cast<std::size_t>(active) + 8 * (net.m_stimulus_list.size() + net.m_counted.size()) + 4 * net.m_step_spikes.size());
         out.put(magic, version, FBT_ABI_VERSION, FBT_MEMORY_VERSION);
         out.put(net.m_graph.checksum, motor_map_hash(), net.m_seed, net.m_step_index, net.m_total_spikes, net.m_next_order);
+        out.put(brain.m_high_steps, brain.m_rest_remaining, brain.m_ramp_remaining, brain.m_exposure);
         out.put(decoder.m_thrust, decoder.m_turn, decoder.m_quiet_ms, decoder.m_turn_age_ms, decoder.m_approach, decoder.m_act_hz);
         out.put(static_cast<std::uint32_t>(memory.m_engaged),
             memory.m_cue,
@@ -191,7 +192,7 @@ namespace fbt
             }
             else
             {
-                require(schema == version && in.value<std::uint32_t>() == FBT_ABI_VERSION && in.value<std::uint32_t>() == FBT_MEMORY_VERSION);
+                require((schema == 2 || schema == version) && in.value<std::uint32_t>() == FBT_ABI_VERSION && in.value<std::uint32_t>() == FBT_MEMORY_VERSION);
             }
 
             require(in.value<std::uint64_t>() == graph.checksum && in.value<std::uint64_t>() == motor_map_hash() && in.value<std::uint64_t>() == seed);
@@ -201,6 +202,15 @@ namespace fbt
             auto &memory  = brain->m_memory;
             auto &read    = memory.m_reading;
             in.get(net.m_step_index, net.m_total_spikes, net.m_next_order);
+            if (schema == version)
+            {
+                brain->m_high_steps     = in.count(Brain::sustained - 1);
+                brain->m_rest_remaining = in.count(Brain::rest);
+                brain->m_ramp_remaining = in.count(Brain::ramp);
+                brain->m_exposure       = in.count(Brain::sustained);
+                require(!brain->m_rest_remaining || (!brain->m_ramp_remaining && brain->m_high_steps <= Brain::rest - brain->m_rest_remaining));
+            }
+
             in.get(decoder.m_thrust, decoder.m_turn, decoder.m_quiet_ms, decoder.m_turn_age_ms, decoder.m_approach, decoder.m_act_hz);
             require(decoder.m_thrust >= 0.0 && decoder.m_thrust <= 1.0 && std::abs(decoder.m_turn) <= 1.0 && std::abs(decoder.m_approach) <= 1.0);
             require(std::isfinite(decoder.m_quiet_ms) && std::isfinite(decoder.m_turn_age_ms) && std::isfinite(decoder.m_act_hz));

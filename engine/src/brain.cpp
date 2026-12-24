@@ -1,8 +1,10 @@
 #include "brain.hpp"
 
+#include "fbt.h"
 #include "model.hpp"
 #include "population.hpp"
 
+#include <algorithm>
 #include <format>
 #include <span>
 #include <string_view>
@@ -29,6 +31,7 @@ namespace fbt
 
         constexpr double tracking_hz              = 50.0;
         constexpr double sugar_hz[]               = {120.0, 100.0, 80.0};
+        constexpr std::uint64_t overload_hz       = 500'000;
 
         std::expected<std::vector<std::uint32_t>, std::string> wire(const Graph &graph, std::string_view spec)
         {
@@ -116,15 +119,28 @@ namespace fbt
     BrainSlice Brain::advance(const LoomingObservation &observation, std::uint32_t steps, CrewStimulus crew)
     {
         BrainSlice slice;
-        const auto pulses = prepare(slice, observation, crew);
+        const auto pulses = prepare(slice, observation, crew, steps);
         m_network.run(steps, pulses, m_memory.engaged() ? &m_memory : nullptr);
 
         return finish(slice, crew.experience, steps);
     }
 
-    std::span<const Pulse> Brain::prepare(BrainSlice &slice, const LoomingObservation &observation, const CrewStimulus &crew)
+    std::span<const Pulse> Brain::prepare(BrainSlice &slice, const LoomingObservation &observation, const CrewStimulus &crew, std::uint32_t steps)
     {
-        slice.drive           = looming_drive(observation.size_deg, observation.expansion_deg_per_s, observation.bearing_deg, observation.contrast);
+        slice           = {};
+        m_spikes_before = m_network.total_spikes();
+        m_network.clear_counts();
+        if (m_rest_remaining != 0)
+        {
+            m_network.clear_stimuli();
+            return m_memory.present({.learn = false}, m_network.step_index());
+        }
+
+        const double gain    = 1.0 - 0.9 * m_ramp_remaining / ramp;
+        slice.drive          = looming_drive(observation.size_deg, observation.expansion_deg_per_s, observation.bearing_deg, observation.contrast);
+        const double looming = std::max(slice.drive.lc4_hz, slice.drive.lplc2_hz);
+        slice.drive.lc4_hz *= gain;
+        slice.drive.lplc2_hz *= gain;
         const std::size_t lit = static_cast<std::size_t>(slice.drive.side);
         for (std::size_t side = 0; side < 2; ++side)
         {
@@ -132,22 +148,78 @@ namespace fbt
             m_network.set_stimulus(m_wiring.lplc2[side], side == lit ? slice.drive.lplc2_hz : 0.0);
         }
 
-        m_network.set_stimulus(m_wiring.lc10d[0], crew.left * tracking_hz);
-        m_network.set_stimulus(m_wiring.lc10d[1], crew.right * tracking_hz);
+        const double demand    = crew.left + crew.right + (crew.contact ? 1.0 : 0.0);
+        const double attention = gain * (1.0 - 0.4 * m_exposure / sustained) / (std::max(1.0, demand) + looming / 200.0);
+        m_exposure             = demand > 0.0 ? std::min(sustained, m_exposure + steps) : m_exposure - std::min(m_exposure, steps * 2);
+        m_network.set_stimulus(m_wiring.lc10d[0], crew.left * tracking_hz * attention);
+        m_network.set_stimulus(m_wiring.lc10d[1], crew.right * tracking_hz * attention);
 
         for (std::size_t group = 0; group < m_wiring.sugar.size(); ++group)
         {
-            m_network.set_stimulus(m_wiring.sugar[group], crew.contact ? sugar_hz[group] : 0.0);
+            m_network.set_stimulus(m_wiring.sugar[group], crew.contact ? sugar_hz[group] * attention : 0.0);
         }
-
-        m_network.clear_counts();
 
         return m_memory.present(crew.experience, m_network.step_index());
     }
 
+    void Brain::regulate(BrainSlice &slice, std::uint32_t steps)
+    {
+        const auto spikes = static_cast<std::uint64_t>(slice.spikes) * model::steps_per_second;
+        if (m_rest_remaining != 0)
+        {
+            slice.flags |= FBT_COMMAND_FLAG_RESTING;
+            m_rest_remaining -= std::min(m_rest_remaining, steps);
+            m_high_steps = spikes >= overload_hz / 2 * steps ? m_high_steps + steps : 0;
+            if (m_rest_remaining == 0)
+            {
+                if (m_high_steps >= model::steps_per_second / 10)
+                {
+                    m_network.discharge();
+                    slice.flags |= FBT_COMMAND_FLAG_DISCHARGED;
+                }
+
+                m_ramp_remaining = ramp;
+                m_high_steps     = 0;
+                m_exposure       = 0;
+            }
+
+            return;
+        }
+
+        if (m_ramp_remaining != 0)
+        {
+            slice.flags |= FBT_COMMAND_FLAG_RECOVERING;
+            m_ramp_remaining -= std::min(m_ramp_remaining, steps);
+        }
+
+        m_high_steps = spikes >= overload_hz * steps ? m_high_steps + steps : 0;
+        if (m_high_steps >= sustained / 4)
+        {
+            slice.flags |= FBT_COMMAND_FLAG_OVERLOAD;
+        }
+
+        if (m_high_steps >= sustained)
+        {
+            m_high_steps     = 0;
+            m_rest_remaining = rest;
+            m_ramp_remaining = 0;
+            m_decoder.settle();
+        }
+    }
+
     BrainSlice Brain::finish(BrainSlice slice, const Experience &experience, std::uint32_t steps)
     {
-        const auto preference = m_memory.update(m_network.counts(), experience, steps);
+        const bool resting       = m_rest_remaining != 0;
+        const auto preference    = m_memory.update(m_network.counts(), resting ? Experience{.learn = false} : experience, steps);
+        slice.spikes             = static_cast<std::uint32_t>(m_network.total_spikes() - m_spikes_before);
+        slice.giant_fiber_spikes = static_cast<std::uint32_t>(m_network.spikes(m_wiring.giant_fiber));
+        slice.turn_left_spikes   = static_cast<std::uint32_t>(m_network.spikes(m_wiring.turn[0]));
+        slice.turn_right_spikes  = static_cast<std::uint32_t>(m_network.spikes(m_wiring.turn[1]));
+        regulate(slice, steps);
+        if (resting || m_rest_remaining != 0)
+        {
+            return slice;
+        }
 
         const double window_ms = steps * model::dt_ms;
         const auto rate        = [&](const std::vector<std::uint32_t> &neurons)
@@ -157,9 +229,6 @@ namespace fbt
         slice.approach = m_decoder.approach();
         slice.act_hz   = m_decoder.act_hz();
 
-        slice.giant_fiber_spikes = static_cast<std::uint32_t>(m_network.spikes(m_wiring.giant_fiber));
-        slice.turn_left_spikes   = static_cast<std::uint32_t>(m_network.spikes(m_wiring.turn[0]));
-        slice.turn_right_spikes  = static_cast<std::uint32_t>(m_network.spikes(m_wiring.turn[1]));
         m_decoder.update(slice.giant_fiber_spikes, slice.turn_left_spikes, slice.turn_right_spikes, window_ms);
         slice.thrust = m_decoder.thrust();
         slice.turn   = m_decoder.turn();

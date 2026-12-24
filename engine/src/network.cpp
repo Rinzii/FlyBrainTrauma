@@ -59,6 +59,19 @@ namespace fbt
         m_stimulus_list.clear();
     }
 
+    void Network::discharge()
+    {
+        clear_stimuli();
+        clear_counts();
+        m_active.clear();
+        m_blocks.clear();
+        m_step_spikes.clear();
+        m_threshold_spikes.clear();
+        m_retiring.clear();
+        std::ranges::fill(m_slot, inactive);
+        std::ranges::fill(m_idle_g, 0.0f);
+    }
+
     std::uint32_t Network::activate(std::uint32_t neuron)
     {
         const auto slot = active_count();

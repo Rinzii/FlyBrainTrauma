@@ -192,12 +192,20 @@ TEST(Conditioning, CheckpointKeysMatchBeforeRestore)
         EXPECT_FALSE(Checkpoint::restore(graph, wiring(), 832, foreign));
     }
 
+    auto expected = bytes;
+    std::fill(expected.begin() + 64, expected.begin() + 80, std::byte{});
     auto legacy = bytes;
+    legacy.erase(legacy.begin() + 64, legacy.begin() + 80);
+    legacy[4]     = std::byte{2};
+    auto previous = Checkpoint::restore(graph, wiring(), 832, legacy);
+    ASSERT_NE(previous, nullptr);
+    EXPECT_TRUE(Checkpoint::capture(*previous) == expected);
+
     legacy[4]   = std::byte{1};
     legacy.erase(legacy.begin() + 8, legacy.begin() + 16);
     auto restored = Checkpoint::restore(graph, wiring(), 832, legacy);
     ASSERT_NE(restored, nullptr);
-    EXPECT_TRUE(Checkpoint::capture(*restored) == bytes);
+    EXPECT_TRUE(Checkpoint::capture(*restored) == expected);
 }
 
 TEST(Conditioning, ExactCheckpointWithSimultaneousActivityAndMalformedInputs)
