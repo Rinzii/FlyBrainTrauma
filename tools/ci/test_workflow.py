@@ -103,6 +103,15 @@ class WorkflowTests(unittest.TestCase):
         workflow.plan(workshop=True)
         self.assertIn("version=0.1.7-main.42", self.outputs.read_text().splitlines())
         self.assertEqual(self.commands.call_count, 2)
+
+        fields = dict(line.split("=", 1) for line in self.outputs.read_text().splitlines())
+        self.assertEqual(fields["targets"].split(","), list(workflow.bootstrap.TARGETS))
+        self.assertEqual(json.loads(fields["matrix"])["include"], [
+            {"runner": "windows-2025", "targets": ["windows-x64-cpu", "windows-x64-hip"]},
+            {"runner": "ubuntu-26.04", "targets": ["linux-x64-cpu", "linux-x64-hip"]},
+            {"runner": "xcode-27", "targets": ["macos-x64", "macos-arm64"]},
+        ])
+
         for changes in (dict(VISIBILITY="listed"), dict(VISIBILITY="public"), dict(IMMUTABLE_RELEASE=""),
                         dict(GITHUB_RUN_NUMBER="32767"), dict(GITHUB_RUN_NUMBER="0")):
             with self.subTest(changes=changes), patch.dict(os.environ, changes), self.assertRaises(ValueError):
@@ -118,6 +127,8 @@ class WorkflowTests(unittest.TestCase):
             os.environ["VISIBILITY"] = visibility
             workflow.plan(workshop=True)
             self.assertIn("version=0.1.7+rev.2", self.outputs.read_text().splitlines())
+            self.assertIn("targets=" + ",".join(workflow.bootstrap.TARGETS), self.outputs.read_text().splitlines())
+
         self.tag_commit = "b" * 64
         with self.assertRaisesRegex(ValueError, "must point"):
             workflow.plan(workshop=True)

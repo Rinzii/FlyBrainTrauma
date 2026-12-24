@@ -1,4 +1,5 @@
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -8,15 +9,32 @@ import release
 from release import install, package, require
 
 
+def merge_mac_dependencies(first, second, version):
+    core = "FlyBrainTrauma.Core/" + install.mod_version(version)
+    left, right = json.loads(first), json.loads(second)
+    left_core = left["targets"][".NETCoreApp,Version=v8.0"][core]
+    right_core = right["targets"][".NETCoreApp,Version=v8.0"][core]
+    runtimes = left_core.pop("runtimeTargets") | right_core.pop("runtimeTargets")
+    require(left == right, "Conflicting Workshop file Mac/Server/FlyBrainTrauma.deps.json")
+    left_core["runtimeTargets"] = runtimes
+
+    return (json.dumps(left, indent=2, sort_keys=True) + "\n").encode()
+
+
 def stage(folder, out, version, revision, targets, digest):
     require(not install.plain(out, optional=True) or not any(out.iterdir()), "Use a fresh output directory")
     release.run(argparse.Namespace(input=folder, version=version, revision=revision, expected_targets=targets,
                                    digest=digest, local=False, verify_only=True))
 
-    stem = "FlyBrainTrauma-v" + version.removeprefix("v")
+    version = version.removeprefix("v")
+    stem = "FlyBrainTrauma-v" + version
     source = f"{stem}-source.tar.gz"
+    platforms = set(targets.split(","))
     content = {source: (folder / source).read_bytes()}
-    for target in targets.split(","):
+    for target in sorted(platforms):
+        if target.endswith("-cpu") and target.removesuffix("-cpu") + "-hip" in platforms:
+            continue
+
         suffix = ".tar.gz" if target.startswith("linux-") else ".zip"
         files = release.read_archive(folder / f"{stem}-{target}{suffix}")
         notices = package.notices(files)
@@ -26,7 +44,10 @@ def stage(folder, out, version, revision, targets, digest):
             elif name not in notices:
                 continue
 
-            require(content.setdefault(name, body) == body, f"Conflicting Workshop file {name} for {target}")
+            if name == "Mac/Server/FlyBrainTrauma.deps.json" and name in content:
+                content[name] = merge_mac_dependencies(content[name], body, version)
+            else:
+                require(content.setdefault(name, body) == body, f"Conflicting Workshop file {name} for {target}")
 
     out.mkdir(parents=True, exist_ok=True)
     for name, body in content.items():

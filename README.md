@@ -41,7 +41,9 @@ python -IB tools/ci/build.py --target windows-x64-hip --game-dir "$env:FBT_GAME_
 <details>
 <summary>Publishing to the Steam Workshop</summary>
 
-Run **Publish to Steam Workshop** from main in GitHub Actions. It builds one mod for Windows and Linux x64 (CPU) and macOS x64 (Metal).
+Run **Publish to Steam Workshop** from main in GitHub Actions. The Workshop mod includes Windows and Linux x64 with HIP and CPU fallback, plus Metal for both x64 and ARM64 Macs. The game process determines which Mac library loads. The x64 game uses the x64 library under Rosetta.
+
+GitHub Releases keep all six packages separate, including CPU-only builds for Windows and Linux. The ARM64 package requires an ARM64 game. Its plugin checks use the x64 game assemblies.
 
 By default, the workflow uploads **FlyBrainTrauma (main)** as unlisted and skips GitHub Releases. The run number gives each build a version. For example, run 1 on 0.1.7.2 produces 0.1.7-main.1. Barotrauma and the assemblies use 0.1.7.32769. The fourth number is 32768 plus the run number.
 

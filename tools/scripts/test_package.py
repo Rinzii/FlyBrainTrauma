@@ -168,6 +168,18 @@ class PackageTests(unittest.TestCase):
 
         self.assertFalse((inputs.out / "FlyBrainTrauma").exists())
 
+    def test_mac_arm64_with_x64_references(self) -> None:
+        inputs = Inputs(self.root, THIN_ARM64)
+        args = (inputs.plugin_dir, inputs.library, inputs.graph, inputs.templates, inputs.out, "mac-arm64")
+        with self.assertRaisesRegex(package.PackageError, "require a game directory"):
+            package.assemble(*args, client_dll=inputs.client, mac_x64_references=True)
+
+        game = self.root / "game"
+        make_game(game, "mac")
+        package.assemble(*args, client_dll=inputs.client, mac_x64_references=True, game_dir=game)
+        native = inputs.out / "FlyBrainTrauma/Mac/Server/runtimes/osx-arm64/native/libfbt.dylib"
+        self.assertEqual(native.read_bytes(), THIN_ARM64)
+
     def test_refuses_to_overwrite_an_earlier_package(self) -> None:
         inputs = Inputs(self.root)
         inputs.assemble()

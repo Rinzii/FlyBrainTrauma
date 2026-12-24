@@ -153,20 +153,23 @@ def dotnet_tests(directory: Path, graph: Path, library: Path, platform: str) -> 
     return passed
 
 
-def build_mods(directory: Path, game: Path, version: str, platform: str, graph: Path, library: Path) -> list[Path]:
+def build_mods(directory: Path, game: Path, version: str, platform: str, graph: Path, library: Path,
+               mac_x64_references: bool = False) -> list[Path]:
     property_arg = f"-p:GameDir={game}"
     server = dotnet_build(directory, "Server", "server", property_arg)
     client = dotnet_build(directory, "Client", "client", property_arg) / "FlyBrainTrauma.Client.dll"
     smoke = dotnet_build(directory, ROOT / "tools/ci/client", "smoke", property_arg, f"-p:ClientDll={client}")
+
     runtime = "dotnet"
-    if platform == "mac":
+    if package.reference_platform(platform, mac_x64_references) == "mac":
         x64 = Path(os.environ.get("DOTNET_ROOT_X64", "/usr/local/share/dotnet/x64")) / "dotnet"
         if x64.is_file():
             runtime = x64
 
     run(runtime, "--roll-forward", "LatestMajor", smoke / "ClientSmoke.dll", game, client)
     package.assemble(server, library, graph, ROOT / "package", directory / "mods", platform,
-                     client_dll=client, game_dir=game, version=version)
+                     client_dll=client, game_dir=game, version=version, mac_x64_references=mac_x64_references)
+
     return [server / filename for filename in package.PLUGIN_FILES if filename.endswith(".dll")] + [client]
 
 
@@ -190,6 +193,7 @@ def main(argv=None) -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--target", choices=bootstrap.TARGETS, required=True)
     parser.add_argument("--game-dir", type=Path)
+    parser.add_argument("--mac-x64-references", action="store_true")
     parser.add_argument("--hardware", action="store_true")
     parser.add_argument("--out", type=Path, default=ROOT / "out/ci")
     parser.add_argument("--graph", type=Path, default=bootstrap.GRAPH)
@@ -199,14 +203,17 @@ def main(argv=None) -> None:
     if args.hardware and backend == "cpu":
         parser.error("--hardware requires a HIP or Metal target")
 
+    if args.mac_x64_references and not args.game_dir:
+        parser.error("--mac-x64-references requires --game-dir")
 
     platform = platform_for(args.target)
+    game_platform = package.reference_platform(platform, args.mac_x64_references)
     version = None
     if args.game_dir:
         args.game_dir = args.game_dir.resolve()
         project = ElementTree.parse(ROOT / "plugin/Server/FlyBrainTrauma.csproj")
         version = project.find(".//AssemblyMetadata[@Include='GameVersion']").attrib["Value"]
-        game_runtime.verify(args.game_dir, platform, version)
+        game_runtime.verify(args.game_dir, game_platform, version)
 
     graph = args.graph.resolve()
     graph = bootstrap.graph() if graph == bootstrap.GRAPH else bootstrap.verify(graph, bootstrap.GRAPH_SHA256)
@@ -226,7 +233,8 @@ def main(argv=None) -> None:
 
     assemblies = []
     if args.game_dir:
-        assemblies = build_mods(directory, args.game_dir, version, platform, graph, library)
+        assemblies = build_mods(directory, args.game_dir, version, platform, graph, library, args.mac_x64_references)
+
     evidence = {
         "target": args.target, "platform": platform, "game": version,
         "graph_sha256": bootstrap.GRAPH_SHA256, "native_sha256": package.sha256(library),
@@ -234,6 +242,10 @@ def main(argv=None) -> None:
         "validation": validation, "hardware": args.hardware, "backend": backend,
         "symbols": symbols(directory, library, assemblies), "mods": bool(assemblies),
     }
+
+    if game_platform != platform:
+        evidence["game_platform"] = game_platform
+
     with (directory / "evidence.json").open("x", encoding="utf-8", newline="\n") as report:
         report.write(json.dumps(evidence, indent=2) + "\n")
 

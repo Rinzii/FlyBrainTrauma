@@ -1,3 +1,4 @@
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -16,8 +17,16 @@ class WorkshopTests(unittest.TestCase):
         for index, target in enumerate(targets):
             fixture = test_release.BundleTests()
             self.addCleanup(fixture.doCleanups)
-            with patch.object(test_package_release, "host_target", return_value=target):
+            image = test_package_release.native_image(install.TARGETS[target][0])
+            if target.endswith("-hip"):
+                image += b"gfx1030"
+
+            with patch.object(test_package_release, "host_target", return_value=target), \
+                    patch.object(test_package_release, "native_image", return_value=image):
                 fixture.setUp()
+
+            if target.endswith("-hip"):
+                fixture.evidence["validation"]["auto"]["fallback"] = 2
 
             if index == 0:
                 self.args = fixture.args
@@ -25,7 +34,8 @@ class WorkshopTests(unittest.TestCase):
             else:
                 fixture.input = self.args.input
 
-            fixture.binary()
+            with patch.object(test_package_release.package, "check_game"):
+                fixture.binary()
 
         self.args.expected_targets = ",".join(targets)
         self.digest = release.run(self.args)
@@ -56,15 +66,61 @@ class WorkshopTests(unittest.TestCase):
         for name, body in expected.items():
             self.assertEqual((self.content / name).read_bytes(), body)
 
-    def test_conflicting_mac_runtimes(self):
-        with patch.object(test_package_release.package, "check_game"):
+    def test_all_release_targets(self):
+        targets = release.bootstrap.TARGETS
+        self.bundle(*targets)
+        with patch.object(release, "read_archive", wraps=release.read_archive) as read:
+            self.stage()
+
+        names = [call.args[0].name for call in read.call_args_list]
+        for target in targets:
+            with self.subTest(target=target):
+                self.assertEqual(sum(target in name for name in names), 1 if target.endswith("-cpu") else 2)
+
+        reverse = self.content.parent / "reverse"
+        self.stage(out=reverse, targets=",".join(reversed(targets)))
+        self.assertEqual(install.hashes(self.content), install.hashes(reverse))
+
+        for target in ("windows-x64-hip", "linux-x64-hip", "macos-x64", "macos-arm64"):
+            platform, folder, rid, library, backend = install.TARGETS[target]
+            native = self.content / folder / "Server/runtimes" / rid / "native" / library
+            image = test_package_release.native_image(platform)
+            self.assertEqual(native.read_bytes(), image + b"gfx1030" if backend == "hip" else image)
+
+        deps = "Mac/Server/FlyBrainTrauma.deps.json"
+        archive = self.args.out / f"FlyBrainTrauma-{self.args.version}-macos-x64.zip"
+        expected = json.loads(release.read_archive(archive)["FlyBrainTrauma/" + deps])
+        core = "FlyBrainTrauma.Core/" + install.mod_version(self.args.version.removeprefix("v"))
+        runtimes = expected["targets"][".NETCoreApp,Version=v8.0"][core]["runtimeTargets"]
+        runtimes["runtimes/osx-arm64/native/libfbt.dylib"] = {"rid": "osx-arm64", "assetType": "native"}
+        self.assertEqual(json.loads((self.content / deps).read_bytes()), expected)
+
+    def check_mac_conflict(self, name, change):
+        original = package.mod_files
+
+        def modified(source, build):
+            files = original(source, build)
+            if build["target"] == "macos-arm64":
+                path = "FlyBrainTrauma/" + name
+                files[path] = change(files[path])
+
+            return files
+
+        with patch.object(package, "mod_files", side_effect=modified):
             self.bundle("macos-x64", "macos-arm64")
 
         with self.assertRaises(ValueError) as conflict:
             self.stage()
 
-        self.assertIn("Conflicting Workshop file Mac/Server/", str(conflict.exception))
+        self.assertIn("Conflicting Workshop file " + name, str(conflict.exception))
         self.assertFalse(self.content.exists())
+
+    def test_conflicting_mac_dependencies(self):
+        self.check_mac_conflict("Mac/Server/FlyBrainTrauma.deps.json",
+                                lambda body: json.dumps(json.loads(body) | {"libraries": {}}).encode())
+
+    def test_conflicting_mac_assembly(self):
+        self.check_mac_conflict("Mac/Client/FlyBrainTrauma.Client.dll", lambda body: body + b"arm64")
 
     def test_review_mismatches(self):
         self.bundle("macos-x64")

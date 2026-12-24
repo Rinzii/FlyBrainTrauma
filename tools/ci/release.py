@@ -288,6 +288,11 @@ def notes(version, revision, local, packages):
         elif not evidence["hardware"] and evidence["validation"]["auto"]["backend"] == 1:
             gpu = "CPU fallback only, GPU unverified"
         lines.append(f"| {target} | {build['backend']} | {evidence['ctest']} | {sum(evidence['dotnet'].values())} | {gpu} |")
+
+    if any(build["evidence"].get("game_platform") == "mac" for build in packages.values()):
+        lines.extend(["", "Mac ARM64 requires an ARM64 game. Plugin checks used the x64 game assemblies. "
+                      "Use macos-x64 for the x64 game, including under Rosetta."])
+
     omitted = sorted(set(bootstrap.TARGETS) - packages.keys())
     if omitted:
         lines.extend(["", "No package validated for this release on " + ", ".join(omitted) + "."])

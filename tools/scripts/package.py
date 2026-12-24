@@ -72,13 +72,27 @@ def check_game(platform: str, game_dir: Path | None, version: str | None) -> Non
     game_runtime.verify(game_dir, platform, target)
 
 
+def reference_platform(platform: str, mac_x64_references: bool) -> str:
+    if not mac_x64_references:
+        return platform
+
+    if platform != "mac-arm64":
+        raise PackageError("Mac x64 references are only for the Mac ARM64 build")
+
+    return "mac"
+
+
 def assemble(plugin_dir: Path, library: Path, graph: Path, templates: Path, out: Path, platform: str = "mac",
-             *, client_dll: Path, game_dir: Path | None = None, version: str | None = None) -> Path:
+             *, client_dll: Path, game_dir: Path | None = None, version: str | None = None,
+             mac_x64_references: bool = False) -> Path:
     root = out / PACKAGE_NAME
     if root.exists() or (out / f"{PACKAGE_NAME}.sha256").exists():
         raise PackageError(f"{out} already contains {PACKAGE_NAME}")
 
-    check_game(platform, game_dir, version)
+    if mac_x64_references and game_dir is None:
+        raise PackageError("Mac x64 references require a game directory")
+
+    check_game(reference_platform(platform, mac_x64_references), game_dir, version)
     game_runtime.check_native(library, platform)
     framework = game_runtime.monogame_name(platform)
     if framework.encode() not in game_runtime.read(client_dll):

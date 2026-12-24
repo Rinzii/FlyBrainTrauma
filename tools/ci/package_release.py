@@ -52,11 +52,14 @@ def metadata(source: Path, version: str, revision: str, local: bool) -> dict:
     install.plain(source)
     install.plain(source / "evidence.json", directory=False)
     evidence = json.loads((source / "evidence.json").read_text(encoding="utf-8"))
-    require(set(evidence) - {"backend"} == {"target", "platform", "game", "graph_sha256", "native_sha256", "ctest",
+    require(set(evidence) - {"backend", "game_platform"} == {"target", "platform", "game", "graph_sha256", "native_sha256", "ctest",
                               "dotnet", "replay", "validation", "hardware", "symbols", "mods"}, "Invalid evidence keys")
     target = evidence["target"]
     require(target in install.TARGETS, "Unknown build target")
     platform, _, _, _, default_backend = install.TARGETS[target]
+    if "game_platform" in evidence:
+        require(platform == "mac-arm64" and evidence["game_platform"] == "mac", "Invalid game reference platform")
+
     backend = evidence.get("backend", default_backend)
     require(install.valid_backend(target, backend), "Backend does not match target")
     require(evidence["platform"] == platform and evidence["mods"] is True and evidence["game"] == game,

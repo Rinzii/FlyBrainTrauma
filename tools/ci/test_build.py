@@ -37,6 +37,12 @@ class BuildTests(unittest.TestCase):
 
     def test_reject_incompatible_inputs_before_build(self):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            build.main([*self.args, "--target", "macos-arm64", "--mac-x64-references"])
+
+        with self.assertRaisesRegex(build.game_runtime.GameError, "only for the Mac ARM64"):
+            build.main([*self.args, "--target", "linux-x64-cpu", "--mac-x64-references", "--game-dir", str(self.root)])
+
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             build.main([*self.args, "--target", "linux-x64-cpu", "--hardware"])
         with self.assertRaises(build.game_runtime.GameError):
             build.main([*self.args, "--target", "macos-arm64", "--game-dir", str(self.root)])
@@ -151,7 +157,8 @@ class BuildTests(unittest.TestCase):
                          [build.ROOT / "plugin/Server", build.ROOT / "plugin/Client", build.ROOT / "tools/ci/client"])
         self.assertEqual(calls[-1].args[-3:], (self.root / "managed/smoke/ClientSmoke.dll", game, client))
         assemble.assert_called_once_with(server, library, self.graph, build.ROOT / "package", self.root / "mods",
-                                         "mac", client_dll=client, game_dir=game, version="1.15.41.0")
+                                         "mac", client_dll=client, game_dir=game, version="1.15.41.0",
+                                         mac_x64_references=False)
 
     def test_only_product_symbols(self):
         library = self.root / "libfbt.dylib"

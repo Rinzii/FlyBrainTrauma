@@ -135,6 +135,17 @@ class ReleaseTests(PackageFixture):
         build = release.metadata(self.source, self.version, "a" * 64, False)
         self.assertTrue(build["evidence"]["hardware"])
 
+    def test_mac_game_reference_architecture(self):
+        self.evidence.update(target="macos-arm64", platform="mac-arm64", game_platform="mac")
+        self.evidence_file()
+        build = release.metadata(self.source, self.version, "a" * 64, False)
+        self.assertEqual(build["evidence"]["game_platform"], "mac")
+
+        self.evidence["game_platform"] = "linux"
+        self.evidence_file()
+        with self.assertRaisesRegex(ValueError, "Invalid game reference"):
+            release.metadata(self.source, self.version, "a" * 64, False)
+
     def test_metal_deployment_target_and_frameworks(self):
         image = self.root / "native.dylib"
         image.write_bytes(native_image("mac") + b"fbt_sparse_128 fbt_sparse_256 fbt_sparse_512 fbt_sparse_1024")

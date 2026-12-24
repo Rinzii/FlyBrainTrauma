@@ -114,12 +114,21 @@ def plan(workshop=False):
     expected = {"push": f"refs/tags/v{version}", "workflow_dispatch": f"refs/heads/{branch}"}
     if expected.get(os.environ["GITHUB_EVENT_NAME"]) != os.environ["GITHUB_REF"]:
         raise ValueError("Push the project version tag or dispatch from the default branch")
+
     if workshop:
         require(os.environ["GITHUB_REF"] == "refs/heads/main", "Dispatch Workshop builds from main")
         version = workshop_version(version)
-    matrix = release_matrix(os.getenv("FBT_RELEASE_TARGETS"), os.getenv("FBT_REQUIRE_HIP_HARDWARE", ""),
-                            os.getenv("FBT_REQUIRE_METAL_HARDWARE", ""))
-    targets = ",".join(row["target"] for row in matrix["include"])
+        runners = {"windows": "windows-2025", "linux": "ubuntu-26.04", "macos": "xcode-27"}
+        matrix = {"include": [
+            {"runner": runner, "targets": [target for target in bootstrap.TARGETS if target.startswith(host + "-")]}
+            for host, runner in runners.items()
+        ]}
+        targets = ",".join(bootstrap.TARGETS)
+    else:
+        matrix = release_matrix(os.getenv("FBT_RELEASE_TARGETS"), os.getenv("FBT_REQUIRE_HIP_HARDWARE", ""),
+                                os.getenv("FBT_REQUIRE_METAL_HARDWARE", ""))
+        targets = ",".join(row["target"] for row in matrix["include"])
+
     output(version=version, matrix=json.dumps(matrix), targets=targets)
 
 

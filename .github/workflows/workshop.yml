@@ -47,25 +47,24 @@ jobs:
       - id: plan
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          FBT_RELEASE_TARGETS: windows-x64-cpu,linux-x64-cpu,macos-x64
           IMMUTABLE_RELEASE: ${{ inputs.immutable_release }}
           VISIBILITY: ${{ inputs.visibility }}
         run: python3 -IB tools/ci/workflow.py workshop
 
   package:
     needs: plan
-    name: Build ${{ matrix.target }}
+    name: Build ${{ join(matrix.targets, ' + ') }}
     environment: steam-workshop
     strategy:
       max-parallel: 1
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
-    runs-on: ${{ matrix.target == 'macos-x64' && 'xcode-27' || matrix.target == 'windows-x64-cpu' && 'windows-2025' || 'ubuntu-26.04' }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     defaults:
       run:
         shell: bash
     env:
-      TARGET: ${{ matrix.target }}
+      TARGETS: ${{ join(matrix.targets, ' ') }}
       VERSION: ${{ needs.plan.outputs.version }}
       GIT_CONFIG_COUNT: '1'
       GIT_CONFIG_KEY_0: core.autocrlf
@@ -76,10 +75,24 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/toolchain
         with:
-          target: ${{ matrix.target }}
+          target: ${{ matrix.targets[0] }}
           dotnet-version: |
             8.0.x
             10.0.x
+      - name: Install the native Mac SDK alongside x64 .NET
+        if: runner.os == 'macOS'
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet-arm64
+        with:
+          architecture: arm64
+          skip-lts-prepass: true
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Compile and link a gfx1030 kernel with AMD Clang
+        if: runner.os == 'Windows'
+        run: python -IB tools/ci/workflow.py windows-hip
       - name: Install SteamCMD runtime
         if: runner.os == 'Linux'
         run: sudo apt-get install -y --no-install-recommends lib32gcc-s1 lib32stdc++6
@@ -95,12 +108,19 @@ jobs:
           DOTNET_ROOT_X64: ${{ runner.temp }}/dotnet
         run: |
           python -IB tools/ci/workflow.py stamp
-          python -IB tools/ci/build.py --target "$TARGET" --game-dir "$GAME_DIR"
-          python -IB tools/ci/package_release.py --input "out/ci/$TARGET" \
-            --version "$VERSION" --revision "$GITHUB_SHA" --out dist
+          for target in $TARGETS; do
+            options=()
+            if [[ $target == macos-arm64 ]]; then
+              options+=(--mac-x64-references)
+            fi
+
+            python -IB tools/ci/build.py --target "$target" --game-dir "$GAME_DIR" "${options[@]}"
+            python -IB tools/ci/package_release.py --input "out/ci/$target" \
+              --version "$VERSION" --revision "$GITHUB_SHA" --out dist
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: packages-${{ matrix.target }}
+          name: packages-${{ runner.os }}
           path: dist/
           if-no-files-found: error
           compression-level: 0
