@@ -8,6 +8,7 @@ public static class CrewDrive
     private const float ReleaseHz = 10f;
     private const float ChoiceFloor = 0.1f;
     private const ulong SettleUpdates = 6;
+    private const ulong StallUpdates = 120;
 
     public static bool OfferContact(ulong elapsed, bool acting) => elapsed % 16 < (acting ? 1ul : 3ul);
 
@@ -41,6 +42,9 @@ public static class CrewDrive
 
     public static bool Act(in Command command, ulong contact, ulong updateIndex, bool acting)
         => Available(command, contact, updateIndex) && command.ActHz > (acting ? ReleaseHz : EngageHz);
+
+    internal static bool Stalled(in Command command, ulong since, ulong updateIndex)
+        => Available(command, since, updateIndex) && command.UpdateIndex - since >= StallUpdates;
 
     private static bool Available(in Command command, ulong since, ulong updateIndex)
         => command.BrainId != 0 && command.UpdateIndex >= since && Walk.IsFresh(command, updateIndex) && command.Thrust == 0f;

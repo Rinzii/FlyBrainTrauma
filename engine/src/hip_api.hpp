@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <hip/hip_runtime_api.h>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 namespace fbt::gpu::hip
 {
@@ -141,7 +142,7 @@ namespace fbt::gpu::hip
         }
         if (status != hipSuccess)
         {
-            throw std::runtime_error("HIP call failed");
+            throw std::runtime_error("HIP error " + std::to_string(static_cast<int>(status)));
         }
     }
     inline hipDeviceProp_t select(Api &api)

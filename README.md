@@ -47,9 +47,9 @@ The selected jobs build and upload their packages in parallel. If Steam interrup
 
 The Workshop workflow skips tests and verifies the package contents and checksums. CI still runs the tests. An immutable GitHub Release includes separate packages for the selected platforms. Windows and Linux each get x64 CPU and HIP packages. The Workshop item uses HIP with CPU fallback. Both Mac packages use Metal and build against the x64 game assemblies. The x64 game uses the x64 library under Rosetta. The ARM64 package requires an ARM64 game.
 
-By default, the workflow uploads **FlyBrainTrauma (main)** as unlisted and skips GitHub Releases. The run number gives each build a version. For example, run 1 on 0.1.7.2 produces 0.1.7-main.1. Barotrauma and the assemblies use 0.1.7.32769. The fourth number is 32768 plus the run number.
+By default, the workflow uploads **FlyBrainTrauma (main)** as unlisted and skips GitHub Releases. The run number gives each build a version. For example, run 1 on 0.1.7.3 produces 0.1.7-main.1. Barotrauma and the assemblies use 0.1.7.32769. The fourth number is 32768 plus the run number.
 
-For a stable release, tag the main commit with its project version (v0.1.7+rev.2 for 0.1.7.2) and select **immutable_release**. The workflow checks the tag, stages the reviewed files in a draft, verifies their checksums and publishes a public, immutable GitHub Release. It then uploads **FlyBrainTrauma** to Steam. Steam defaults to **unlisted** even on updates. Only a tagged release can be **listed**.
+For a stable release, tag the main commit with its project version (v0.1.7+rev.3 for 0.1.7.3) and select **immutable_release**. The workflow checks the tag, stages the reviewed files in a draft, verifies their checksums and publishes a public, immutable GitHub Release. It then uploads **FlyBrainTrauma** to Steam. Steam defaults to **unlisted** even on updates. Only a tagged release can be **listed**.
 
 Restrict the **steam-workshop** environment to main and set a required reviewer. Add these environment secrets.
 

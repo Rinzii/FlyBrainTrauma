@@ -90,7 +90,7 @@ internal static partial class BrainPanel
             Put(2, Goal(view, bot), Quiet);
             Put(3, $"Whole brain   {rate}   {view.HistorySeconds:0.0} s history", ActivityInk);
             ActivityRow = 4;
-            Put(5, $"Escape   GF {view[Readout.GiantFiberHz]:0.#} Hz   peak {view.EscapePeak:0.#} Hz", Amber);
+            Put(5, $"Giant fiber   {view[Readout.GiantFiberHz]:0.#} Hz   peak {view.EscapePeak:0.#} Hz", Amber);
             EscapeRow = 6;
 
             if (lines == 8)

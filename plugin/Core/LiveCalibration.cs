@@ -54,7 +54,7 @@ internal sealed class LiveCalibration : IDisposable
             if (JsonSerializer.Deserialize<Calibration>(File.ReadAllBytes(file)) is not { } profile) return;
 
             if (profile.Fingerprint != Fingerprint || profile.Trials.Length == 0 ||
-                profile.Trials.Any(t => t.Population < 1 || t.MeanMs <= 0 || !double.IsFinite(t.Score)))
+                profile.Trials.Any(t => t.Population < 1 || t.Frames < 1 || t.MeanMs <= 0 || !double.IsFinite(t.Score)))
             {
                 status = "Server or settings changed. Run fbt benchmark again.";
                 return;

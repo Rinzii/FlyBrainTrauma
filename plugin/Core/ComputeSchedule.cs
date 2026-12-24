@@ -5,6 +5,8 @@ using System.Threading;
 
 namespace FlyBrainTrauma;
 
+internal sealed class TrialBackendException(string message) : InvalidOperationException(message);
+
 [StructLayout(LayoutKind.Sequential)]
 internal struct ScheduleReading
 {
@@ -71,9 +73,14 @@ public sealed unsafe partial class BrainBatch
                 return;
             }
 
-            if (reading.Rejected == ticket || Stopwatch.GetElapsedTime(start).TotalSeconds > 10)
+            if (reading.Rejected == ticket)
             {
-                throw new InvalidOperationException("The server could not prepare that backend.");
+                throw new TrialBackendException($"Backend rejected during {WorkerDetail()}.");
+            }
+
+            if (Stopwatch.GetElapsedTime(start).TotalSeconds > 10)
+            {
+                throw new TrialBackendException($"Backend setup timed out after 10s during {WorkerDetail()}.");
             }
 
             Thread.Sleep(1);
@@ -83,12 +90,15 @@ public sealed unsafe partial class BrainBatch
     internal void FinishTrial(CancellationToken cancel)
     {
         long start = Stopwatch.GetTimestamp();
-        while (Statistics().StepsCompleted < stepsAsked)
+        while (true)
         {
             cancel.ThrowIfCancellationRequested();
+            var stats = Statistics();
+            if (stats.StepsCompleted >= stepsAsked) break;
+
             if (Stopwatch.GetElapsedTime(start).TotalSeconds > 8)
             {
-                throw new TimeoutException("Trial exceeded its frame budget.");
+                throw new TrialBackendException($"Frame timed out after 8s during {WorkerDetail()} ({stats.StepsCompleted}/{stepsAsked} steps).");
             }
 
             Thread.Sleep(1);
@@ -96,6 +106,17 @@ public sealed unsafe partial class BrainBatch
 
         Poll();
     }
+
+    private string WorkerDetail()
+    {
+        const int capacity = 256;
+        byte* detail = stackalloc byte[capacity];
+        Check(ReadWorkerDetail(engine, detail, capacity), "read worker diagnostics");
+        return Marshal.PtrToStringUTF8((IntPtr)detail)!;
+    }
+
+    [LibraryImport(AbiCheck.LibraryName, EntryPoint = "fbt_worker_detail")]
+    private static partial uint ReadWorkerDetail(IntPtr engine, byte* detail, uint capacity);
 
     [LibraryImport(AbiCheck.LibraryName, EntryPoint = "fbt_engine_schedule")]
     private static partial uint RequestSchedule(IntPtr engine, uint backend, uint workers, uint threads, uint reserve, uint gpuLimit, out ulong ticket);

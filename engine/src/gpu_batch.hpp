@@ -4,6 +4,7 @@
 #include "fbt.h"
 #include "gpu_layout.hpp"
 
+#include <atomic>
 #include <memory>
 #include <span>
 #include <vector>
@@ -87,7 +88,8 @@ namespace fbt::gpu
 
     constexpr bool supported_width(std::uint32_t width) { return width == 128 || width == 256 || width == 512 || width == 1024; }
 
-    std::unique_ptr<Transport> open_hip(fbt_device &device);
+    std::unique_ptr<Transport> open_hip(fbt_device &device, std::atomic<const char *> &stage);
     std::unique_ptr<Transport> open_metal(fbt_device &device);
-    std::unique_ptr<Batch> open(const Graph &graph, const BrainWiring &wiring, fbt_device &device, std::uint32_t width = 0);
+    std::unique_ptr<Batch> open(
+        const Graph &graph, const BrainWiring &wiring, fbt_device &device, std::uint32_t width, std::atomic<const char *> &stage, bool required = false);
 }

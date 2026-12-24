@@ -212,6 +212,7 @@ internal sealed class BrainView
         CrewTask.Socialize => "Visit crewmate",
         CrewTask.Shutdown => "Shut down reactor",
         CrewTask.Check => "Check equipment",
+        CrewTask.Oxygen => "Replace oxygen tank",
         _ => this[Readout.Escape] > 0f ? "Escape" : "None"
     };
 
@@ -245,6 +246,7 @@ internal sealed class BrainView
         {
             return (CrewPhase)this[Readout.Phase] switch
             {
+                CrewPhase.Looking when this[Signal.LeftCue] > 0f || this[Signal.RightCue] > 0f => "considering work",
                 CrewPhase.Navigating => MathF.Abs(walk) < RunsFrom ? "navigating" : $"approaching {side}",
                 CrewPhase.InReach => Task == CrewTask.Wait ? "holding position" : "in reach",
                 CrewPhase.Working => "working",

@@ -436,10 +436,41 @@ class SteamTests(unittest.TestCase):
     def test_confirmation_requires_fresh_matching_visibility(self):
         for visibility, previous in ((0, 0), (3, 41)):
             with self.assertRaisesRegex(ValueError, "could not be confirmed"):
-                steam.verify(self.item, visibility, previous, steam.TITLE)
+                steam.verify(self.item, visibility, previous, steam.TITLE, self.note)
 
         with patch.object(steam, "details", side_effect=[TimeoutError(), {"result": 9}, self.entry]):
-            steam.verify(self.item, 3, 40, steam.TITLE)
+            self.assertTrue(steam.verify(self.item, 3, 40, steam.TITLE, self.note))
+
+    def test_unlisted_update_with_missing_api_details(self):
+        self.main_build()
+        os.environ.update(CREATE="false", STEAM_MAIN_WORKSHOP_ID=self.item)
+        missing = {"publishedfileid": self.item, "result": 9}
+        page = (f'<a data-appid="602960"></a><div class="workshopItemTitle">{steam.MAIN_TITLE}</div>'
+                f'<a class="sectionTab description" href="https://steamcommunity.com/sharedfiles/filedetails/?id={self.item}"></a>'
+                '<div class="detailBox changeLogCtn"><p id="41">Earlier build</p></div>')
+        updated = page.replace('id="41"', 'id="42"').replace("Earlier build", self.note)
+        self.fetch.side_effect = [io.BytesIO(page.encode()), io.BytesIO(page.encode()), io.BytesIO(updated.encode())]
+        with patch.object(steam, "details", return_value=missing):
+            self.upload()
+
+        self.assertEqual(self.fields["publishedfileid"], self.item)
+        self.assertEqual(self.execute.call_count, 2)
+        self.assertIn("Steam omitted visibility", self.log.getvalue())
+        self.assertNotIn(self.item, self.log.getvalue())
+
+    def test_change_notes_cannot_override_visibility_or_confirm_a_stale_build(self):
+        missing = {"publishedfileid": self.item, "result": 9}
+        listed = self.entry | {"visibility": 0, "time_updated": 42}
+        for entry, visibility, change in ((missing, 0, (42, self.note)), (missing, 3, (41, self.note)),
+                                          (missing, 3, (42, "Earlier build")), (listed, 3, (42, self.note))):
+            with self.subTest(entry=entry, visibility=visibility, change=change), \
+                    patch.object(steam, "details", return_value=entry), \
+                    patch.object(steam, "latest_change", return_value=change) as latest, \
+                    self.assertRaisesRegex(ValueError, "could not be confirmed"):
+                steam.verify(self.item, visibility, 41, steam.TITLE, self.note)
+
+            if visibility == 0 or entry == listed:
+                latest.assert_not_called()
 
 
 if __name__ == "__main__":

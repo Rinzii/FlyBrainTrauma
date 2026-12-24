@@ -11,9 +11,13 @@ internal sealed class CrewIndex
 {
     public readonly SpatialBins<Character> Characters = new();
     public readonly SpatialBins<Item> Equipment = new();
+    public readonly List<Reactor> Reactors = new();
+    public readonly HashSet<Reactor> ShutdownOrders = new();
+    public readonly Dictionary<Item, Character> ReactorOperators = new();
 
     public void Update(HashSet<Character> observed, Character.OnDeathHandler onDeath)
     {
+        ShutdownOrders.Clear();
         Characters.Clear();
         foreach (Character person in Character.CharacterList)
         {
@@ -21,10 +25,23 @@ internal sealed class CrewIndex
             {
                 continue;
             }
+
+            if (!person.IsDead && person.CurrentOrders is { Count: > 0 } orders)
+            {
+                foreach (var order in orders)
+                {
+                    if (order.ManualPriority > 0 && order.Option == "shutdown" && order.TargetItemComponent is Reactor reactor)
+                    {
+                        ShutdownOrders.Add(reactor);
+                    }
+                }
+            }
+
             if (observed.Add(person))
             {
                 person.OnDeath += onDeath;
             }
+
             var position = person.WorldPosition;
             Characters.Add(person, position.X, position.Y);
         }
@@ -33,12 +50,18 @@ internal sealed class CrewIndex
     public void IndexEquipment()
     {
         Equipment.Clear();
+        Reactors.Clear();
         foreach (Item item in Item.RepairableItems)
         {
             if (!item.Removed && item.ParentInventory == null)
             {
                 var position = item.WorldPosition;
                 Equipment.Add(item, position.X, position.Y);
+
+                if (item.GetComponent<Reactor>() is { } reactor)
+                {
+                    Reactors.Add(reactor);
+                }
             }
         }
     }
@@ -47,6 +70,9 @@ internal sealed class CrewIndex
     {
         Characters.Clear();
         Equipment.Clear();
+        Reactors.Clear();
+        ShutdownOrders.Clear();
+        ReactorOperators.Clear();
     }
 }
 
@@ -60,11 +86,15 @@ internal sealed class CrewScene(AICharacter observer, CrewIndex index)
     private Submarine? surveyed;
 
     public Dictionary<Hull, ulong?> LastVisit { get; } = new();
+    public ulong? RepairSearch { get; set; }
+    public HashSet<Item> Repaired { get; } = new();
     public List<Character> People => people;
     public List<Item> Items => items;
     public List<Hull> Rooms => rooms;
     public List<Gap> Gaps => gaps;
     public List<Order> Orders => received;
+    public IReadOnlyList<Reactor> Reactors => index.Reactors;
+    public IReadOnlySet<Reactor> ShutdownOrders => index.ShutdownOrders;
 
     public static bool Aware(Character observer) => !observer.Removed && observer.Enabled && !observer.IsDead &&
         !observer.IsUnconscious && !observer.IsIncapacitated && observer.CharacterHealth.Stun <= 0f;
@@ -92,10 +122,15 @@ internal sealed class CrewScene(AICharacter observer, CrewIndex index)
         {
             return false;
         }
+        if (target is Gap { ConnectedWall: { } wall } gap && gap.Submarine == observer.Submarine)
+        {
+            var hit = Submarine.CheckVisibility(observer.SimPosition, gap.SimPosition);
+            return hit == null || hit.UserData == wall;
+        }
+
         return target is Character person && person != observer
             ? ISpatialEntity.IsCharacterVisible(person, observer, seeThroughWindows: false)
-            : ISpatialEntity.CheckVisibility(target is Gap { ConnectedWall: { } wall } ? wall : target,
-                observer, seeThroughWindows: false);
+            : ISpatialEntity.CheckVisibility(target, observer, seeThroughWindows: false);
     }
 
     public static float Hear(Character listener, Character speaker, Medium via)
@@ -195,6 +230,8 @@ internal sealed class CrewScene(AICharacter observer, CrewIndex index)
         {
             surveyed = observer.Submarine;
             LastVisit.Clear();
+            Repaired.Clear();
+            RepairSearch = observer.IsMechanic || observer.IsEngineer ? update : null;
         }
 
         if (observer.CurrentHull is { } room)
@@ -297,6 +334,13 @@ internal sealed class CrewScene(AICharacter observer, CrewIndex index)
         {
             return false;
         }
+
+        if (goal is { ReactorWork: true, Target: Item station } && goal.Order?.Option != "shutdown" &&
+            index.ReactorOperators.TryGetValue(station, out var engineer) && engineer != observer && Aware(engineer))
+        {
+            return true;
+        }
+
         if (goal.Target is Item target && Visible(observer, target))
         {
             foreach (var component in target.Repairables)
@@ -315,7 +359,7 @@ internal sealed class CrewScene(AICharacter observer, CrewIndex index)
             }
             bool engaged = goal.Target switch
             {
-                Item item => other.SelectedItem == item,
+                Item item => other.SelectedItem == item && (goal.Task != CrewTask.Repair || other.IsPlayer),
                 Character patient => other.SelectedCharacter == patient,
                 Gap gap => other.IsKeyDown(InputType.Shoot) && Vector2.DistanceSquared(other.WorldPosition, gap.WorldPosition) < 200f * 200f &&
                     other.HeldItems is { } tools && System.Linq.Enumerable.Any(tools, tool => tool.GetComponent<RepairTool>() != null),

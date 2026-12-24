@@ -6,7 +6,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>FlyBrainTrauma</AssemblyName>
     <RootNamespace>FlyBrainTrauma</RootNamespace>
-    <Version>0.1.7.2</Version>
+    <Version>0.1.7.3</Version>
     <Company>FlyBrainTrauma</Company>
     <EnableDynamicLoading>true</EnableDynamicLoading>
   </PropertyGroup>

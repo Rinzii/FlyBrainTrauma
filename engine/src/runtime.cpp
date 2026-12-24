@@ -151,7 +151,8 @@ namespace fbt
         m_wiring = std::make_shared<BrainWiring>(std::move(*wiring));
         if (m_device.requested != FBT_BACKEND_SCALAR)
         {
-            m_gpu = gpu::open(*m_graph, *m_wiring, m_device, m_compute.threads);
+            m_gpu   = gpu::open(*m_graph, *m_wiring, m_device, m_compute.threads, m_stage);
+            m_stage = "idle";
         }
 
         std::lock_guard lock(m_mutex);
@@ -492,11 +493,37 @@ namespace fbt
         return device;
     }
 
-    fbt_stats Engine::stats()
+    fbt_status Engine::stats(fbt_stats &reading)
     {
         std::lock_guard lock(m_mutex);
+        reading = m_stats;
+        return m_worker_error ? FBT_INTERNAL : FBT_OK;
+    }
 
-        return m_stats;
+    void Engine::worker_detail(char *detail, std::uint32_t capacity)
+    {
+        std::lock_guard lock(m_mutex);
+        std::string message = m_stage.load(std::memory_order_relaxed);
+        if (const auto failure = m_worker_error ? m_worker_error : m_setup_error)
+        {
+            try
+            {
+                std::rethrow_exception(failure);
+            }
+            catch (const std::exception &error)
+            {
+                message += ": ";
+                message += error.what();
+            }
+            catch (...)
+            {
+                message += ": unknown native exception";
+            }
+        }
+
+        const auto size = std::min<std::size_t>(capacity - 1, message.size());
+        std::copy_n(message.data(), size, detail);
+        detail[size] = '\0';
     }
 
     void Engine::update_memory(Slot *slot)
@@ -637,6 +664,7 @@ namespace fbt
 
     void Engine::reconfigure(std::unique_lock<std::mutex> &lock, Compute next, bool limited)
     {
+        m_setup_error          = {};
         const bool same_driver = !limited && !m_limited_at && m_compute.backend == next.backend &&
                                  (next.backend == FBT_BACKEND_SCALAR || (m_gpu && m_compute.threads == next.threads));
         if (same_driver)
@@ -653,6 +681,7 @@ namespace fbt
         }
 
         m_switching = true;
+        m_stage     = "preparing backend";
         auto device = cpu_device(next);
         try
         {
@@ -673,7 +702,7 @@ namespace fbt
             }
             else if (next.backend != FBT_BACKEND_SCALAR)
             {
-                replacement = gpu::open(*m_graph, *m_wiring, device, next.threads);
+                replacement = gpu::open(*m_graph, *m_wiring, device, next.threads, m_stage, next.ticket && next.backend != FBT_BACKEND_AUTO);
                 if (!replacement && next.ticket && next.backend != FBT_BACKEND_AUTO)
                 {
                     throw std::runtime_error("Requested accelerator unavailable");
@@ -690,8 +719,10 @@ namespace fbt
                 slot->resident = {};
             }
 
+            m_stage = "releasing previous backend";
             m_gpu = std::move(replacement);
             lock.lock();
+            m_stage      = "idle";
             m_budget     = {};
             m_limited_at = limited ? m_measurement.batch : 0;
             m_schedule.migrations += m_active.size();
@@ -706,6 +737,7 @@ namespace fbt
                 lock.lock();
             }
 
+            m_setup_error       = std::current_exception();
             m_schedule.rejected = next.ticket;
             if (!next.ticket)
             {
@@ -786,6 +818,7 @@ namespace fbt
             const auto started = std::chrono::steady_clock::now();
             try
             {
+                m_stage = "processing frame";
                 process(frame);
 #if defined(FBT_WORKER_TESTS)
                 extern void wait_before_publish(std::uint64_t update);
@@ -795,6 +828,7 @@ namespace fbt
             catch (...)
             {
                 lock.lock();
+                m_worker_error    = std::current_exception();
                 m_stopping        = true;
                 m_size            = 0;
                 m_device.fallback = FBT_DEVICE_FAULT;
@@ -811,6 +845,7 @@ namespace fbt
 
             m_measurement.worker_ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - started).count();
             lock.lock();
+            m_stage               = "idle";
             m_device = m_measurement;
             m_frame_cost.rejected = m_schedule.rejected;
             m_schedule            = m_frame_cost;
@@ -979,7 +1014,9 @@ namespace fbt
         {
             try
             {
+                m_stage   = "preparing GPU batch";
                 completed = m_gpu->advance(m_jobs, frame.header.steps_owed, m_measurement);
+                m_stage   = "finishing GPU batch";
             }
             catch (...)
             {
@@ -990,6 +1027,10 @@ namespace fbt
         const auto gpu_end = Clock::now();
         if (!m_cpu_slots.empty())
         {
+            if (!fault)
+            {
+                m_stage = "processing CPU slices";
+            }
             if (m_jobs.empty() || !helpers || m_participants < workers)
             {
                 run_slices(frame);

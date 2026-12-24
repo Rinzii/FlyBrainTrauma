@@ -12,6 +12,11 @@ internal static class CrewSenses
     {
         var scene = controller.Scene;
         float danger = Danger(bot, controller);
+        if (CrewAction.LowOxygenGear(bot, carriedOnly: danger > 0f) is { } gear)
+        {
+            goals.Add(new(CrewTask.Oxygen, gear, 1f));
+        }
+
         if (danger > 0f)
         {
             goals.Add(new(CrewTask.Safety, bot, danger));
@@ -49,6 +54,17 @@ internal static class CrewSenses
             }
         }
 
+        if (!controller.Regional && bot.IsEngineer)
+        {
+            foreach (var reactor in scene.Reactors)
+            {
+                if (NeedsOperator(bot, controller, reactor.Item))
+                {
+                    Sense(CrewTask.Operate, reactor.Item, reactor.PowerOn ? 0.91f : 0.98f);
+                }
+            }
+        }
+
         foreach (Item item in scene.Items)
         {
             if (item.Removed || item.ParentInventory != null || !CrewScene.Visible(bot, item))
@@ -69,28 +85,36 @@ internal static class CrewSenses
                     continue;
                 }
 
-                if (NeedsFuel(bot, item))
+                if (!bot.IsEngineer && NeedsOperator(bot, controller, item))
                 {
-                    Sense(CrewTask.Operate, item, bot.IsEngineer ? 0.78f : 0.26f, bot.IsEngineer ? null : "electrical");
+                    Sense(CrewTask.Operate, item, 0.26f, "electrical");
                 }
             }
 
-            if (!AIObjectiveRepairItems.NearlyFullCondition(item) && RepairableBy(bot, controller, item))
+            if (RepairableBy(bot, controller, item))
             {
+                bool minor = AIObjectiveRepairItems.NearlyFullCondition(item);
+                bool followUp = scene.RepairSearch.HasValue && !scene.Repaired.Contains(item);
+                if (minor && !followUp && !scene.Orders.Exists(order => Applies(order, CrewTask.Repair, item) &&
+                    (order.TargetEntity == item || !scene.Repaired.Contains(item))))
+                {
+                    continue;
+                }
+
                 float severity = AIObjectiveRepairItems.GetTargetPriority(item, bot) / 100f;
                 bool electrical = Requires(item, "electrical");
                 bool mechanical = Requires(item, "mechanical");
                 bool qualified = bot.IsEngineer && electrical || bot.IsMechanic && mechanical || !electrical && !mechanical;
-                bool urgent = item.ConditionPercentage < 35f ||
+                bool urgent = bot.IsMechanic && electrical || bot.IsEngineer && mechanical || item.ConditionPercentage < 35f ||
                     item.GetComponent<Reactor>() != null && item.ConditionPercentage < 50f;
-                float strength = qualified ? 0.61f + 0.28f * severity : urgent ? 0.25f + 0.09f * severity : 0f;
+                float strength = qualified ? (minor ? 0.45f : 0.61f + 0.28f * severity) : urgent ? 0.25f + 0.09f * severity : 0f;
                 Sense(CrewTask.Repair, item, strength, qualified ? null : electrical ? "electrical" : "mechanical");
             }
         }
 
-        if (Patient(bot, bot))
+        if (Patient(bot, controller, bot))
         {
-            Sense(CrewTask.Rescue, bot, 0.6f + 0.35f * (1f - AIObjectiveRescueAll.GetVitalityFactor(bot) / 100f));
+            Sense(CrewTask.Rescue, bot, 0.4f + 0.55f * (1f - AIObjectiveRescueAll.GetVitalityFactor(bot) / 100f));
         }
 
         foreach (Character other in scene.People)
@@ -104,9 +128,9 @@ internal static class CrewSenses
             {
                 Sense(CrewTask.Combat, other, bot.IsSecurity ? 0.9f : 0.65f);
             }
-            else if (Patient(bot, other))
+            else if (Patient(bot, controller, other))
             {
-                float injury = other.IsUnconscious ? 1f : Math.Clamp(other.Bleeding * 0.05f, 0.2f, 1f);
+                float injury = other.IsUnconscious ? 1f : 1f - AIObjectiveRescueAll.GetVitalityFactor(other) / 100f;
                 Sense(CrewTask.Rescue, other, bot.IsMedic ? 0.6f + 0.35f * injury : 0.26f + 0.09f * injury,
                     bot.IsMedic ? null : "medical");
             }
@@ -137,7 +161,7 @@ internal static class CrewSenses
         }
     }
 
-    public static void ObserveIdle(AICharacter bot, FlyCrewController controller, List<CrewGoal> goals, ulong update)
+    public static void InspectRooms(AICharacter bot, FlyCrewController controller, List<CrewGoal> goals, ulong update, ulong? since)
     {
         if (bot.Submarine is null || bot.CurrentHull is null)
         {
@@ -148,7 +172,7 @@ internal static class CrewSenses
         Order? repairOrder = scene.Orders.Find(IsRepairOrder);
         foreach (var (room, visited) in scene.LastVisit)
         {
-            if (room == bot.CurrentHull || !CanInspect(bot, controller, room) ||
+            if (visited >= since || room == bot.CurrentHull || !CanInspect(bot, controller, room) ||
                 controller.Regional && room.Submarine != NpcIdentity.Home(bot))
             {
                 continue;
@@ -162,6 +186,18 @@ internal static class CrewSenses
 
             goals.Add(new(CrewTask.Inspect, room, interest, repairOrder));
         }
+    }
+
+    public static void ObserveIdle(AICharacter bot, FlyCrewController controller, List<CrewGoal> goals, ulong update)
+    {
+        if (bot.Submarine is null || bot.CurrentHull is null)
+        {
+            return;
+        }
+
+        InspectRooms(bot, controller, goals, update, null);
+        var scene = controller.Scene;
+        Order? repairOrder = scene.Orders.Find(IsRepairOrder);
 
         foreach (Item item in scene.Items)
         {
@@ -218,6 +254,9 @@ internal static class CrewSenses
         CrewTask.Inspect => true,
         CrewTask.Wait when goal.Target is OrderTarget => true,
         CrewTask.Fire => VisibleFire(bot, (Hull)goal.Target) > 0,
+        CrewTask.Operate when goal.Target is Item { Removed: false } item && item.GetComponent<Reactor>() is { } reactor &&
+            bot.AIController is FlyCrewController controller => goal.Order?.TargetItemComponent == reactor || controller.ServicedReactor == item ||
+                bot.IsEngineer && !controller.Regional && item.Submarine == bot.Submarine || CrewScene.Visible(bot, item),
         _ => CrewScene.Visible(bot, goal.Target)
     };
 
@@ -231,16 +270,17 @@ internal static class CrewSenses
         return goal.Task switch
         {
             CrewTask.Safety => Danger(bot, controller) > 0f,
+            CrewTask.Oxygen => CrewAction.LowOxygenGear(bot, carriedOnly: Danger(bot, controller) > 0f) == goal.Target,
             CrewTask.Fire => AIObjectiveExtinguishFires.IsValidTarget((Hull)goal.Target, bot),
             CrewTask.Leak => AIObjectiveFixLeaks.IsValidTarget((Gap)goal.Target, bot),
             CrewTask.Repair => RepairableBy(bot, controller, (Item)goal.Target),
-            CrewTask.Rescue => Patient(bot, (Character)goal.Target),
+            CrewTask.Rescue => Patient(bot, controller, (Character)goal.Target),
             CrewTask.Combat => Intruder(bot, (Character)goal.Target),
             CrewTask.Follow => goal.Target is Character { IsDead: false, Enabled: true } && goal.Target != bot,
             CrewTask.Wait => goal.Target is not OrderTarget { Hull.Removed: true },
             CrewTask.Fetch => goal.Target is Item item && item.GetRootInventoryOwner() is not Character && item.IsInteractable(bot),
             CrewTask.Operate when goal.Order != null => CanOperate(bot, goal.Order, (Item)goal.Target),
-            CrewTask.Operate => NeedsFuel(bot, (Item)goal.Target),
+            CrewTask.Operate => NeedsOperator(bot, controller, (Item)goal.Target),
             CrewTask.Shutdown => goal.Target is Item machine && machine.GetComponent<Reactor>() is { } reactor &&
                 Overheating(bot, machine, reactor),
             CrewTask.Check => CanCheck(bot, (Item)goal.Target),
@@ -258,7 +298,7 @@ internal static class CrewSenses
         }
 
         if ((bot.InWater || hull.OxygenPercentage < 30f) && bot.NeedsAir &&
-            !HumanAIController.HasDivingGear(bot, AIObjectiveFindDivingGear.GetMinOxygen(bot)))
+            !HumanAIController.HasDivingGear(bot, 0.01f))
         {
             return 1f;
         }
@@ -284,24 +324,22 @@ internal static class CrewSenses
     private static bool Intruder(AICharacter bot, Character other) =>
         CanThreaten(bot, other) && AIObjectiveFightIntruders.IsValidTarget(other, bot, targetCharactersInOtherSubs: false);
 
-    private static bool Patient(AICharacter bot, Character other)
+    private static bool Patient(AICharacter bot, FlyCrewController controller, Character other)
     {
-        if (!other.Enabled || other.CurrentHull == null || other.IsDead || other.IsPet ||
+        if (!other.Enabled || other.CurrentHull == null || other.IsDead || other.IsPet || other.IsInstigator ||
             !HumanAIController.IsFriendly(bot, other, onlySameTeam: true, ignorePacifiedCreatures: true))
         {
             return false;
         }
-        if (bot != other && (other.IsUnconscious || other.Bleeding >= 5f))
-        {
-            return true;
-        }
-        if (bot != other && (!bot.IsMedic || Microsoft.Xna.Framework.Vector2.DistanceSquared(
-            bot.WorldPosition, other.WorldPosition) > 150f * 150f))
+
+        if (bot != other && !bot.IsMedic && !other.IsUnconscious && other.Bleeding < 5f && other.Oxygen >= 0f &&
+            !controller.Scene.Orders.Exists(order => Applies(order, CrewTask.Rescue, other)))
         {
             return false;
         }
-        return AIObjectiveRescueAll.GetVitalityFactor(other) < 90 &&
-            AIObjectiveRescueAll.GetTreatableAfflictions(other, ignoreTreatmentThreshold: false).Any();
+
+        return AIObjectiveRescueAll.GetVitalityFactor(other) < AIObjectiveRescueAll.GetVitalityThreshold(controller.ObjectiveManager, bot, other) &&
+            (bot != other && other.Oxygen < 0f || AIObjectiveRescueAll.GetTreatableAfflictions(other, ignoreTreatmentThreshold: false).Any());
     }
 
     private static bool RepairableBy(AICharacter bot, FlyCrewController controller, Item item) =>
@@ -316,11 +354,25 @@ internal static class CrewSenses
         item.Submarine == bot.Submarine && item.Submarine?.TeamID == bot.TeamID &&
         item.Condition > 0f && item.IsInteractable(bot) && !item.IgnoreByAI(bot);
 
-    private static bool NeedsFuel(AICharacter bot, Item item) =>
-        item.Submarine == bot.Submarine && item.Submarine?.TeamID == bot.TeamID &&
-        item.GetComponent<Reactor>() is { PowerOn: true, AutoTemp: true, Load: > 0f, CurrentlyControlledBySignals: false, LastUserWasPlayer: false } reactor &&
-        reactor.DegreeOfSuccess(bot) > 0.3f && item.Condition > 0f && item.IsInteractable(bot) && !item.IgnoreByAI(bot) &&
-        !item.ContainedItems.Any(rod => rod.Condition > 0f);
+    private static bool NeedsOperator(AICharacter bot, FlyCrewController controller, Item item)
+    {
+        if (item.Removed || item.Submarine != bot.Submarine || item.Submarine?.TeamID != bot.TeamID ||
+            item.GetComponent<Reactor>() is not { TemperatureCritical: false, CurrentlyControlledBySignals: false } reactor ||
+            reactor.LastUserWasPlayer && (!reactor.PowerOn || !reactor.AutoTemp || reactor.LastUser?.SelectedItem == item) ||
+            controller.Scene.ShutdownOrders.Contains(reactor) || reactor.DegreeOfSuccess(bot) <= 0.3f ||
+            item.Condition <= 0f || item.CurrentHull is { FireSources.Count: > 0 } || !item.IsInteractable(bot) || item.IgnoreByAI(bot))
+        {
+            return false;
+        }
+
+        if (!reactor.PowerOn)
+        {
+            return bot.IsEngineer;
+        }
+
+        return controller.ServicedReactor == item || !reactor.AutoTemp && reactor.LastAIUser == bot ||
+            (bot.IsEngineer || reactor.AutoTemp || reactor.LastAIUser == bot) && CrewAction.NeedsFuel(item);
+    }
 
     private static float OrderStrength(Order order) =>
         0.75f + 0.2f * Math.Clamp((float)order.ManualPriority / CharacterInfo.HighestManualOrderPriority, 0f, 1f);
@@ -330,11 +382,6 @@ internal static class CrewSenses
 
     private static bool Applies(Order order, CrewTask task, ISpatialEntity target)
     {
-        if (task == CrewTask.Repair)
-        {
-            return IsRepairOrder(order) && (order.AppropriateSkill.IsEmpty || Requires((Item)target, order.AppropriateSkill.Value));
-        }
-
         if (order.TargetEntity != null && order.TargetEntity != target && (target as Gap)?.FlowTargetHull != order.TargetEntity)
         {
             return false;
@@ -342,6 +389,7 @@ internal static class CrewSenses
 
         return task switch
         {
+            CrewTask.Repair => IsRepairOrder(order) && (order.AppropriateSkill.IsEmpty || Requires((Item)target, order.AppropriateSkill.Value)),
             CrewTask.Fire => order.Identifier == "extinguishfires",
             CrewTask.Leak => order.Identifier == "fixleaks",
             CrewTask.Rescue => order.Identifier == "rescue",
@@ -369,14 +417,15 @@ internal static class CrewSenses
     private static bool CanOperate(AICharacter bot, Order order, Item station)
     {
         var device = order.TargetItemComponent;
-        if (device.Item.Removed || !station.IsInteractable(bot) || device is not Turret && !CrewScene.Visible(bot, device.Item))
+        if (device.Item.Removed || !station.IsInteractable(bot) || device is not (Turret or Reactor) && !CrewScene.Visible(bot, device.Item))
         {
             return false;
         }
 
         return device switch
         {
-            ReactorBase reactor => order.Option == "powerup" || order.Option == "shutdown" && reactor.PowerOn,
+            ReactorBase reactor => order.Option == "powerup" && reactor is not Reactor { TemperatureCritical: true } ||
+                order.Option == "shutdown" && reactor.PowerOn,
             Pump pump when order.Option == "pumpout" => !pump.IsOn || pump.FlowPercentage > -99.9f,
             Pump pump when order.Option == "pumpin" => !pump.IsOn || pump.FlowPercentage < 99.9f,
             Pump pump => order.Option == "stoppumping" && pump.IsOn,

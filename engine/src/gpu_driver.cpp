@@ -32,8 +32,10 @@ namespace fbt::gpu
         return 512;
     }
 
-    std::unique_ptr<Batch> open(const Graph &graph, const BrainWiring &wiring, fbt_device &device, std::uint32_t width)
+    std::unique_ptr<Batch> open(
+        const Graph &graph, const BrainWiring &wiring, fbt_device &device, std::uint32_t width, std::atomic<const char *> &stage, bool required)
     {
+        stage              = "opening accelerator";
         auto candidate     = device;
         candidate.fallback = FBT_DEVICE_NO_RUNTIME;
         candidate.threads  = group_size(width);
@@ -49,7 +51,7 @@ namespace fbt::gpu
 #elif defined(FBT_ENABLE_HIP)
             if (device.requested == FBT_BACKEND_HIP || device.requested == FBT_BACKEND_AUTO)
             {
-                driver            = open_hip(candidate);
+                driver            = open_hip(candidate, stage);
                 candidate.backend = FBT_BACKEND_HIP;
             }
 #endif
@@ -59,6 +61,7 @@ namespace fbt::gpu
                 return {};
             }
 
+            stage                     = "uploading connectome";
             auto batch                = std::make_unique<Batch>(std::move(driver), graph, wiring);
             candidate.fallback        = FBT_DEVICE_READY;
             candidate.allocated_bytes = batch->bytes();
@@ -67,14 +70,20 @@ namespace fbt::gpu
         }
         catch (const std::bad_alloc &)
         {
+            if (required)
+                throw;
             device.fallback = FBT_DEVICE_MEMORY;
         }
         catch (const std::invalid_argument &)
         {
+            if (required)
+                throw;
             device.fallback = FBT_DEVICE_GRAPH;
         }
         catch (...)
         {
+            if (required)
+                throw;
             device.fallback = candidate.fallback;
         }
 

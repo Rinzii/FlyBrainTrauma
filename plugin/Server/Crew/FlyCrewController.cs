@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using Barotrauma;
+using Barotrauma.Items.Components;
 using Microsoft.Xna.Framework;
 
 namespace FlyBrainTrauma;
@@ -51,6 +52,10 @@ internal sealed class FlyCrewController : HumanAIController
     public string? Failure { get; private set; }
     public bool Navigating => !interacting && objective != null && !Failed && !Finished;
     public bool Acting => interacting && !Failed && !Finished;
+    public bool RunningErrand => Acting && objective?.CurrentSubObjective is AIObjectiveGetItem or AIObjectiveContainItem or AIObjectiveGoTo;
+    public Item? ServicedReactor => Acting && current is { ReactorWork: true, Target: Item station } &&
+        objective is AIObjectiveOperateItem operation && operation.GetActiveObjective() != operation ? station : null;
+
     public string? Activity => current is { Idle: true } goal && Acting ? goal.Task.ToString() :
         objective?.GetActiveObjective() is { } active ? (active == objective ? activity.Value : active.Identifier.Value) : null;
 
@@ -128,6 +133,11 @@ internal sealed class FlyCrewController : HumanAIController
             return;
         }
 
+        if (objective is AIObjectiveOperateItem { Component: Reactor reactor } operation && operation.Option == "powerup")
+        {
+            index.ReactorOperators[reactor.Item] = Character;
+        }
+
         activity = objective.Identifier;
         SetCurrent(ObjectiveManager, objective);
         objective.OnSelected();
@@ -165,6 +175,7 @@ internal sealed class FlyCrewController : HumanAIController
             CrewTask.Rescue => "rescue",
             CrewTask.Combat => "combat",
             CrewTask.Safety => "find safety",
+            CrewTask.Oxygen => "find diving gear",
             CrewTask.Operate or CrewTask.Shutdown => "operatereactor",
             CrewTask.Fetch => "getitem",
             _ => "idle"
@@ -215,6 +226,12 @@ internal sealed class FlyCrewController : HumanAIController
         if (current is null && !reset)
         {
             return;
+        }
+
+        if (objective is AIObjectiveOperateItem { Component: Reactor reactor } &&
+            index.ReactorOperators.TryGetValue(reactor.Item, out var engineer) && engineer == Character)
+        {
+            index.ReactorOperators.Remove(reactor.Item);
         }
 
         bool hadGoal = current.HasValue;
@@ -295,7 +312,7 @@ internal sealed class FlyCrewController : HumanAIController
         Character.ClearInputs();
         body.IgnorePlatforms = false;
 
-        if (current is { } pursuit && !(Acting && pursuit.Task == CrewTask.Repair) &&
+        if (current is { CanResume: false } pursuit &&
             !CrewSenses.Perceived((AICharacter)Character, pursuit))
         {
             Stop();
@@ -364,6 +381,11 @@ internal sealed class FlyCrewController : HumanAIController
         active.Update(deltaTime);
         if (active.CanBeCompleted && active.IsAllowed)
         {
+            if (active is AIObjectiveOperateItem operation && current is { ReactorWork: true })
+            {
+                CrewAction.Refuel(Character, ObjectiveManager, operation);
+            }
+
             active.TryComplete(deltaTime);
         }
 

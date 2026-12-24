@@ -56,6 +56,7 @@ public sealed unsafe partial class BrainBatch : IDisposable
     private const uint Ok = 0;
     private const uint CapacityReached = 3;
     private const uint WrongState = 4;
+    private const uint InternalError = 6;
     private const ushort LoomingKind = 1;
     private const ushort CrewKind = 2;
     private const ushort ContactKind = 3;
@@ -321,7 +322,11 @@ public sealed unsafe partial class BrainBatch : IDisposable
 
     internal Stats Statistics()
     {
-        Check(ReadStats(engine, out Stats stats), "read the statistics");
+        uint status = ReadStats(engine, out Stats stats);
+        if (status == InternalError)
+            throw new TrialBackendException($"Worker failed during {WorkerDetail()}.");
+
+        Check(status, "read the statistics");
         return stats;
     }
 
@@ -338,21 +343,25 @@ public sealed unsafe partial class BrainBatch : IDisposable
 
     public void Dispose()
     {
-        while (engine != IntPtr.Zero)
+        while (!TryShutdown(ShutdownMs))
         {
-            uint status = Shutdown(engine, ShutdownMs);
-            if (status == WrongState)
-            {
-                continue;
-            }
-
-            Check(status, "shut down the engine");
-            engine = IntPtr.Zero;
-            slots.Clear();
-#if FBT_PROFILE
-            recorder?.Seal();
-#endif
         }
+    }
+
+    internal bool TryShutdown(uint timeoutMs)
+    {
+        if (engine == IntPtr.Zero) return true;
+
+        uint status = Shutdown(engine, timeoutMs);
+        if (status == WrongState) return false;
+
+        Check(status, "shut down the engine");
+        engine = IntPtr.Zero;
+        slots.Clear();
+#if FBT_PROFILE
+        recorder?.Seal();
+#endif
+        return true;
     }
 
     private static void Check(uint status, string attempt)

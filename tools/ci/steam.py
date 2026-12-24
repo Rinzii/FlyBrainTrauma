@@ -13,6 +13,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from html.parser import HTMLParser
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -315,20 +316,79 @@ def matches(entry, item, title):
             and type(entry.get("time_updated")) is int and entry["time_updated"] > 0)
 
 
-def verify(item, visibility, previous, title):
+class WorkshopChange(HTMLParser):
+    def __init__(self, item):
+        super().__init__()
+        self.link = f"https://steamcommunity.com/sharedfiles/filedetails/?id={item}"
+        self.linked = False
+        self.game = False
+        self.title = ""
+        self.note = ""
+        self.updated = 0
+        self.changes = 0
+        self.field = None
+
+    def handle_starttag(self, tag, attrs):
+        attributes = dict(attrs)
+        classes = (attributes.get("class") or "").split()
+        if tag == "div" and "changeLogCtn" in classes:
+            self.changes += 1
+
+        if self.changes == 0:
+            if tag == "a" and attributes.get("data-appid") == str(APP):
+                self.game = True
+            elif tag == "a" and attributes.get("href") == self.link and "description" in classes:
+                self.linked = True
+            elif tag == "div" and "workshopItemTitle" in classes:
+                self.field = "title"
+        elif self.changes == 1 and tag == "p" and not self.updated:
+            stamp = attributes.get("id") or ""
+            if 0 < len(stamp) <= 12 and stamp.isascii() and stamp.isdecimal():
+                self.updated = int(stamp)
+                self.field = "note"
+
+    def handle_data(self, text):
+        if self.field == "title":
+            self.title += text
+        elif self.field == "note":
+            self.note += text
+
+    def handle_endtag(self, tag):
+        if (self.field == "title" and tag == "div") or (self.field == "note" and tag == "p"):
+            self.field = None
+
+
+def latest_change(item, title):
+    url = f"https://steamcommunity.com/sharedfiles/filedetails/changelog/{item}?l=english"
+    change = WorkshopChange(item)
+    with urllib.request.urlopen(url, timeout=15) as response:
+        change.feed(response.read().decode("utf-8", errors="replace"))
+        change.close()
+
+    if change.game and change.linked and change.title.strip() == title and change.note.strip():
+        return change.updated, change.note.strip()
+
+    return 0, ""
+
+
+def verify(item, visibility, previous, title, changenote):
     for delay in (0, 2, 4, 8, 16, 30):
         time.sleep(delay)
         try:
             entry = details(item)
+            if visibility == VISIBILITY["unlisted"] and entry == {"publishedfileid": item, "result": 9}:
+                updated, note = latest_change(item, title)
+                if updated > previous and note == changenote:
+                    return False
         except NETWORK_ERRORS:
             continue
 
         if (matches(entry, item, title) and entry.get("visibility") == visibility
                 and entry.get("time_updated", 0) > previous):
-            return
+            return True
 
     raise ValueError("Steam accepted the upload but its visibility or update could not be confirmed. "
-                     "Check your Workshop items before retrying.")
+                     "Check your Workshop items before retrying. Do not create another item.")
 
 
 def valid_id(item):
@@ -353,6 +413,12 @@ def destination(fields):
         time.sleep(delay)
         try:
             entry = details(item)
+            if entry == {"publishedfileid": item, "result": 9}:
+                updated, _ = latest_change(item, title)
+                if updated:
+                    return item, updated, id_key
+
+                continue
         except NETWORK_ERRORS:
             continue
 
@@ -389,11 +455,18 @@ def publish(content, version):
         published = install.read_vdf(manifest)["workshopitem"]["publishedfileid"]
         require(valid_id(published) and item in {"0", published}, "Check the uploaded item ID in Steam before retrying")
 
-    verify(published, int(fields["visibility"]), previous, fields.get("title", TITLE))
-    print(f"Verified {fields['changenote']} on the Barotrauma Workshop ({os.environ['VISIBILITY']}).")
-
     if item == "0":
-        print(f"Save the ID from your Steam Workshop files as {id_key} before the next run.")
+        print(f"Steam created the item. Save its ID from your Workshop files as {id_key} and leave Create unchecked.",
+              flush=True)
+
+    visibility_confirmed = verify(published, int(fields["visibility"]), previous, fields.get("title", TITLE),
+                                  fields["changenote"])
+    if visibility_confirmed:
+        print(f"Verified {fields['changenote']} on the Barotrauma Workshop ({os.environ['VISIBILITY']}).")
+    else:
+        print(f"Verified {fields['changenote']} in the Barotrauma Workshop change notes.")
+        print("::warning::Unlisted visibility was requested. Steam omitted visibility from its API response. "
+              "Check the visibility in your Workshop files.")
 
 
 def main():

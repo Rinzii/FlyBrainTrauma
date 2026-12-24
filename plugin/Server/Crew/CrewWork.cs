@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Barotrauma;
+using Barotrauma.Items.Components;
 using FarseerPhysics;
 using Microsoft.Xna.Framework;
 
@@ -9,6 +10,13 @@ namespace FlyBrainTrauma;
 internal readonly record struct CrewGoal(CrewTask Task, ISpatialEntity Target, float Strength, Order? Order = null)
 {
     public bool Idle => Task is CrewTask.Inspect or CrewTask.Socialize or CrewTask.Check;
+    public bool Maintenance => Task is CrewTask.Repair or CrewTask.Leak;
+    public bool HullBreach => Task == CrewTask.Leak && Target is Gap { IsRoomToRoom: false };
+    public bool CanResume => Maintenance || Task == CrewTask.Rescue;
+    public bool ReactorWork => Task == CrewTask.Operate && Target is Item item && item.GetComponent<Reactor>() != null;
+    public bool Urgent => Task is CrewTask.Safety or CrewTask.Oxygen or CrewTask.Fire or CrewTask.Leak or CrewTask.Repair or CrewTask.Rescue or
+        CrewTask.Shutdown or CrewTask.Operate;
+
     public uint Cue
     {
         get
@@ -32,6 +40,7 @@ internal sealed class CrewWork
     private const ulong ScanUpdates = 15;
     private const ulong RetryUpdates = 600;
     private const ulong VisitUpdates = 900;
+    private const ulong RememberUpdates = 1800;
     private const float FocusGain = 0.08f;
     private readonly List<CrewGoal> goals = new();
     private readonly List<(CrewGoal Goal, ulong Until)> cooldowns = new();
@@ -40,6 +49,8 @@ internal sealed class CrewWork
     private ulong nextScan;
     private ulong visitUntil;
     private ulong presented;
+    private ulong? waitingSince;
+    private CrewGoal? fallback;
     private ulong? contact;
     private ulong sustainUntil;
     private ulong lastSeen;
@@ -65,6 +76,8 @@ internal sealed class CrewWork
         left = null;
         right = null;
         cues = default;
+        waitingSince = null;
+        fallback = null;
         contact = null;
         sustainUntil = 0;
         nextScan = 0;
@@ -76,7 +89,12 @@ internal sealed class CrewWork
         if (Goal is { } goal && (controller.Failed || controller.Finished || goal.Idle && update >= visitUntil ||
             !Pursue(bot, controller, goal, update)))
         {
-            if (controller.Failed || goal.Idle || update - lastSeen > 1800)
+            if (goal is { Task: CrewTask.Repair, Target: Item { Removed: false, IsFullCondition: true } repaired })
+            {
+                controller.Scene.Repaired.Add(repaired);
+            }
+
+            if (controller.Failed || goal.Idle || update - lastSeen > RememberUpdates)
             {
                 cooldowns.Add((goal, update + RetryUpdates));
             }
@@ -119,9 +137,15 @@ internal sealed class CrewWork
             return false;
         }
 
-        if (goal is { Task: CrewTask.Repair, Target: Item { Removed: false } item } && !CrewScene.Visible(bot, item))
+        if (goal.CanResume && !CrewScene.Visible(bot, goal.Target))
         {
-            return controller.Acting && update - lastSeen <= 1800;
+            if (controller.RunningErrand)
+            {
+                lastSeen = update;
+            }
+
+            return goal.Target is not (Entity { Removed: true } or Character { IsDead: true } or Character { Enabled: false }) &&
+                goal.Target.Submarine == bot.Submarine && update - lastSeen <= RememberUpdates;
         }
 
         lastSeen = update;
@@ -139,6 +163,11 @@ internal sealed class CrewWork
 
         int choice = CrewDrive.Choose(command, presented, update);
         CrewGoal? response = choice < 0 ? left : choice > 0 ? right : null;
+        if (response == null && waitingSince is { } waiting && CrewDrive.Stalled(command, waiting, update))
+        {
+            response = fallback;
+        }
+
         if (response is { } selected && !selected.Matches(Goal) && !controller.ClaimedByCrewmate(selected) &&
             CrewSenses.StillNeeded(bot, controller, selected))
         {
@@ -146,17 +175,31 @@ internal sealed class CrewWork
             Goal = selected;
             lastSeen = update;
 
+            if (selected.Maintenance && controller.Scene.RepairSearch == null)
+            {
+                controller.Scene.RepairSearch = update;
+                controller.Scene.Repaired.Clear();
+            }
+
             if (selected.Idle)
             {
                 visitUntil = update + VisitUpdates;
             }
         }
 
-        bool progressing = controller.Acting && Goal is { Task: CrewTask.Repair, Target: Item item } &&
-            AIObjectiveRepairItem.IsRepairing(bot, item) && item.ConditionIncreasedRecently;
+        bool progressing = Goal is { CanResume: true } or { ReactorWork: true } or { Task: CrewTask.Oxygen };
         bool act = contact is { } since && CrewDrive.Sustain(command, since, update, controller.Acting, progressing, ref sustainUntil);
+        if (!act && contact is { } reached && Goal is { } urgent && CanAssist(urgent, controller.Scene) &&
+            CrewDrive.Stalled(command, Math.Max(reached, sustainUntil), update) && CrewSenses.StillNeeded(bot, controller, urgent))
+        {
+            act = true;
+        }
+
         controller.Drive(Goal, act);
     }
+
+    private static bool CanAssist(CrewGoal goal, CrewScene scene) =>
+        goal.Urgent || goal.Task == CrewTask.Inspect && (scene.RepairSearch.HasValue || goal.Order != null);
 
     private void Scan(AICharacter bot, FlyCrewController controller, ulong update)
     {
@@ -179,7 +222,16 @@ internal sealed class CrewWork
             Consider(candidate);
         }
 
-        if (Goal is { Idle: true } && first.HasValue)
+        if (first is { Task: CrewTask.Oxygen })
+        {
+            if (Goal != null)
+            {
+                Stop(controller);
+            }
+
+            second = null;
+        }
+        else if (Goal is { Idle: true } && first.HasValue)
         {
             Stop(controller);
         }
@@ -191,10 +243,30 @@ internal sealed class CrewWork
                 return;
             }
 
-            CrewSenses.ObserveIdle(bot, controller, goals, update);
-            foreach (CrewGoal candidate in goals)
+            if (controller.Scene.RepairSearch is { } since)
             {
-                Consider(candidate);
+                CrewSenses.InspectRooms(bot, controller, goals, update, since);
+
+                foreach (CrewGoal candidate in goals)
+                {
+                    Consider(candidate);
+                }
+
+                if (first == null)
+                {
+                    controller.Scene.RepairSearch = null;
+                }
+            }
+
+            if (first == null)
+            {
+                goals.Clear();
+                CrewSenses.ObserveIdle(bot, controller, goals, update);
+
+                foreach (CrewGoal candidate in goals)
+                {
+                    Consider(candidate);
+                }
             }
         }
 
@@ -203,6 +275,20 @@ internal sealed class CrewWork
             if (CoolingDown(candidate) || controller.ClaimedByCrewmate(candidate))
             {
                 return;
+            }
+
+            if (candidate.Maintenance && Goal is { } current && !candidate.Matches(current))
+            {
+                if (bot.CurrentHull is { } room)
+                {
+                    controller.Scene.LastVisit[room] = null;
+                }
+
+                if (current.Maintenance && !(current.Task == CrewTask.Repair && candidate.HullBreach) &&
+                    (candidate.Order == null || candidate.Order == current.Order))
+                {
+                    return;
+                }
             }
 
             float distance = ConvertUnits.ToSimUnits(Vector2.Distance(bot.WorldPosition, candidate.Target.WorldPosition));
@@ -232,10 +318,29 @@ internal sealed class CrewWork
             }
         }
 
+        bool emergency = first is { Task: CrewTask.Safety or CrewTask.Shutdown } ||
+            first is { HullBreach: true } && Goal is { Task: CrewTask.Repair } ||
+            first is { ReactorWork: true } && Goal is { Task: CrewTask.Wait or CrewTask.Follow } && !controller.Navigating;
+
+        fallback = null;
         if (Goal is { } incumbent)
         {
-            second = first is { } challenger && challenger.Strength > incumbent.Strength + FocusGain ? challenger : null;
+            second = incumbent.Task != CrewTask.Oxygen && first is { } challenger &&
+                (emergency || challenger.Strength > incumbent.Strength + FocusGain) ? challenger : null;
             first = incumbent;
+
+            if (emergency || second is { ReactorWork: true } || bot.IsMedic && second is { Task: CrewTask.Rescue })
+            {
+                fallback = second;
+            }
+        }
+        else if (first is { } primary && CanAssist(primary, controller.Scene))
+        {
+            fallback = primary;
+        }
+        else if (second is { } alternate && CanAssist(alternate, controller.Scene))
+        {
+            fallback = alternate;
         }
 
         var beforeLeft = left;
@@ -243,6 +348,16 @@ internal sealed class CrewWork
         bool firstLeft = first is { } cue && cue.Target.WorldPosition.X < bot.WorldPosition.X;
         left = firstLeft ? first : second;
         right = firstLeft ? second : first;
+
+        if (fallback != null)
+        {
+            waitingSince ??= update;
+        }
+        else
+        {
+            waitingSince = null;
+        }
+
         uint single = first?.Cue ?? 0;
         cues = second == null ? new Experience(single, single) : new Experience(left?.Cue ?? 0, right?.Cue ?? 0);
         if (left is { } l && !l.Matches(beforeLeft) || right is { } r && !r.Matches(beforeRight) ||

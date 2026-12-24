@@ -12,6 +12,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <exception>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -59,7 +60,8 @@ namespace fbt
         fbt_status poll(const fbt_command **records, std::uint32_t *count, fbt_poll_status *status);
         fbt_status release_commands();
         bool stop(std::uint32_t timeout_ms);
-        fbt_stats stats();
+        fbt_status stats(fbt_stats &reading);
+        void worker_detail(char *detail, std::uint32_t capacity);
         fbt_device device();
 
     private:
@@ -138,6 +140,7 @@ namespace fbt
         bool m_switching = false;
         std::shared_ptr<const Graph> m_graph;
         std::shared_ptr<const BrainWiring> m_wiring;
+        std::atomic<const char *> m_stage{"idle"};
         std::unique_ptr<gpu::Batch> m_gpu;
         std::vector<gpu::Slice> m_jobs;
         std::vector<Slot *> m_cpu_slots;
@@ -166,6 +169,8 @@ namespace fbt
         bool m_polled   = false;
         bool m_stopping = false;
         bool m_exited   = false;
+        std::exception_ptr m_worker_error;
+        std::exception_ptr m_setup_error;
         fbt_stats m_stats{};
         fbt_device m_device{};
         fbt_device m_measurement{};

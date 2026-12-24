@@ -60,7 +60,8 @@ internal enum CrewTask
     Inspect,
     Socialize,
     Shutdown,
-    Check
+    Check,
+    Oxygen
 }
 
 internal enum CrewPhase

@@ -303,6 +303,7 @@ FBT_API fbt_status fbt_commands_poll(fbt_engine *engine, const fbt_command **rec
 FBT_API fbt_status fbt_commands_release(fbt_engine *engine) FBT_NOEXCEPT;
 
 FBT_API fbt_status fbt_stats_read(fbt_engine *engine, fbt_stats *stats) FBT_NOEXCEPT;
+FBT_API fbt_status fbt_worker_detail(fbt_engine *engine, char *detail, uint32_t capacity) FBT_NOEXCEPT;
 FBT_API fbt_status fbt_device_read(fbt_engine *engine, fbt_device *device) FBT_NOEXCEPT;
 
 #ifdef __cplusplus

@@ -470,8 +470,21 @@ FBT_API fbt_status fbt_stats_read(fbt_engine *engine, fbt_stats *stats) noexcept
                 return FBT_BAD_ARGUMENT;
             }
 
-            *stats = running.stats();
+            return running.stats(*stats);
+        });
+}
 
+FBT_API fbt_status fbt_worker_detail(fbt_engine *engine, char *detail, uint32_t capacity) noexcept
+{
+    if (!detail || !capacity)
+    {
+        return FBT_BAD_ARGUMENT;
+    }
+
+    return with_engine(engine,
+        [&](fbt::Engine &running)
+        {
+            running.worker_detail(detail, capacity);
             return FBT_OK;
         });
 }
