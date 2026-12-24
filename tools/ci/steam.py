@@ -47,6 +47,74 @@ def steamcmd(directory):
     return directory / "steamcmd.sh"
 
 
+def execute(executable, env, *args):
+    return subprocess.run([executable, *args, "+quit"], cwd=executable.parent, env=env,
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+
+def initialize(directory, env):
+    for attempt in range(2):
+        root = directory / f"steamcmd-{attempt}"
+        root.mkdir()
+        executable = steamcmd(root)
+
+        if sys.platform == "darwin":
+            env["HOME"] = str(root)
+            root = root / "Library/Application Support/Steam"
+
+        process = execute(executable, env)
+        if process.returncode == 42:
+            process = execute(executable, env)
+
+        if process.returncode == 0 and b"fatal error" not in process.stdout.lower():
+            return executable, root
+
+        if not attempt:
+            print("SteamCMD setup failed. Retrying in a fresh directory.", flush=True)
+
+    raise ValueError(f"SteamCMD setup failed (exit {process.returncode})")
+
+
+def failure(output, content_log, offset):
+    output = b"\n".join(line for line in output.splitlines() if b'" = "' not in line)
+    if any(error in output for error in (b"invalid password", b"login failed", b"steam guard",
+                                         b"logon failure", b"expired login", b"two-factor")):
+        return "Steam login rejected. Check STEAM_USERNAME and refresh STEAM_CONFIG_VDF", False
+
+    if b"access denied" in output:
+        return "Steam denied access to the requested operation", False
+
+    if content_log and content_log.is_file():
+        app = f"AppID {APP} ".encode()
+        with content_log.open("rb") as stream:
+            stream.seek(offset)
+            lines = stream.read().splitlines()
+
+        for line in reversed(lines):
+            if app in line and (b"update canceled" in line or b"scheduler finished" in line):
+                output += b"\n" + line.lower()
+                break
+
+    if b"no subscription" in output or b"missing license" in output:
+        return "The Steam account needs a Barotrauma license", False
+
+    if b"disk write" in output or b"disk space" in output:
+        return "Steam could not write to the installation drive", False
+
+    if any(error in output for error in (b"timeout", b"timed out", b"no connection",
+                                         b"content servers unreachable", b"missing download files")):
+        return "Steam connection or download interrupted", True
+
+    state, suffix, _ = output.partition(b"state is 0x")[2].partition(b" after update job")
+    if suffix and 1 <= len(state) <= 8 and all(digit in b"0123456789abcdef" for digit in state):
+        return f"Barotrauma update stopped in state 0x{state.decode()}", state in (b"202", b"602")
+
+    if b"logging in" in output and b"waiting for user info...ok" not in output:
+        return "Steam login did not complete", False
+
+    return "SteamCMD did not complete the command", False
+
+
 def run(directory, command, path):
     username = os.environ.get("STEAM_USERNAME", "")
     encoded = os.environ.get("STEAM_CONFIG_VDF", "")
@@ -55,29 +123,36 @@ def run(directory, command, path):
     config = base64.b64decode("".join(encoded.split()), validate=True)
     require(config, "Empty SteamCMD config")
 
-    executable = steamcmd(directory)
     env = {key: value for key, value in os.environ.items() if not key.startswith("STEAM_")}
-    settings = directory / "config"
-    if sys.platform == "darwin":
-        env["HOME"] = str(directory)
-        settings = directory / "Library/Application Support/Steam/config"
-
+    executable, root = initialize(directory, env)
+    settings = root / "config"
     settings.mkdir(parents=True, exist_ok=True)
-    with (settings / "config.vdf").open("xb") as stream:
-        stream.write(config)
+    (settings / "config.vdf").write_bytes(config)
 
     options = ["+@ShutdownOnFailedCommand", "1", "+@NoPromptForPassword", "1"]
+    content_log = None
     if command == "app_update":
+        options.extend(["+csecManifestDownloadTimeout", "300", "+DepotDownloadProgressTimeout", "300"])
         options.extend(["+force_install_dir", path])
         arguments = (str(APP), "validate")
+        content_log = root / "logs/content_log.txt"
     else:
         arguments = (path,)
 
-    process = subprocess.run([executable, *options, "+login", username, "+" + command, *arguments, "+quit"],
-                             cwd=directory, env=env, stdin=subprocess.DEVNULL,
-                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    require(process.returncode == 0 and b"ERROR!" not in process.stdout,
-            f"SteamCMD {command} failed. Check the SteamCMD login, game license and Workshop agreement.")
+    for attempt in range(3):
+        offset = content_log.stat().st_size if content_log and content_log.is_file() else 0
+        process = execute(executable, env, *options, "+login", username, "+" + command, *arguments)
+        output = process.stdout.lower()
+        errors = (b"error!", b"error (", b"failed (", b"fatal error")
+        if process.returncode == 0 and not any(error in output for error in errors):
+            return
+
+        reason, transient = failure(output, content_log, offset)
+        if command != "app_update" or not transient or attempt == 2:
+            raise ValueError(f"SteamCMD {command} failed (exit {process.returncode}). {reason}")
+
+        print(f"{reason}. Retrying the Barotrauma download.", flush=True)
+        time.sleep(5 * (attempt + 1))
 
 
 def download_game():

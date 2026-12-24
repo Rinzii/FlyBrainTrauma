@@ -33,7 +33,7 @@ class SteamTests(unittest.TestCase):
         }, clear=True))
         self.enterContext(patch("steam.time.sleep"))
         self.fetch = self.enterContext(patch("steam.urllib.request.urlopen", side_effect=self.reply))
-        self.enterContext(patch("steam.steamcmd", return_value=self.root / "steamcmd"))
+        self.enterContext(patch("steam.steamcmd", side_effect=lambda root: root / "steamcmd"))
         self.execute = self.enterContext(patch("steam.subprocess.run", side_effect=self.command))
         self.log = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
 
@@ -51,20 +51,28 @@ class SteamTests(unittest.TestCase):
             self.assertEqual(env["HOME"], str(self.root))
             settings = cwd / "config"
 
-        self.assertEqual((settings / "config.vdf").read_bytes(), b"config")
         self.assertFalse(any(name.startswith("STEAM_") for name in env))
         self.assertNotIn(os.environ["STEAM_CONFIG_VDF"], args)
+
+        if args[1:] == ["+quit"]:
+            settings.mkdir(parents=True)
+            (settings / "config.vdf").write_bytes(b"default")
+            return subprocess.CompletedProcess(args, 0, stdout=b"")
+
+        self.assertEqual((settings / "config.vdf").read_bytes(), b"config")
         self.assertEqual(args[args.index("+login") + 1], "workshop_build")
         self.assertEqual(args[-1], "+quit")
         self.scratch = cwd
 
         if "+app_update" in args:
+            self.assertEqual(args[-12:-8], ["+csecManifestDownloadTimeout", "300", "+DepotDownloadProgressTimeout", "300"])
             self.assertEqual(args[-8:-6], ["+force_install_dir", Path(os.environ["RUNNER_TEMP"]) / "Barotrauma"])
             self.assertEqual(args[-4:-1], ["+app_update", "602960", "validate"])
             self.game.mkdir(parents=True, exist_ok=True)
             (self.game / "Barotrauma.dll").touch()
             (self.game / "DedicatedServer.dll").touch()
         else:
+            self.assertNotIn("+DepotDownloadProgressTimeout", args)
             self.assertEqual(args[-3], "+workshop_build_item")
             manifest = args[-2]
             self.fields = steam.install.read_vdf(manifest)["workshopitem"]
@@ -234,12 +242,86 @@ class SteamTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "uploaded item ID"):
             self.upload()
 
-        for code, message in ((1, b""), (0, b"ERROR! Login failed")):
-            self.execute.return_value = subprocess.CompletedProcess([], code, stdout=message)
+        for code, message in ((1, b""), (0, b"ERROR! Login failed"), (8, b"ERROR! Timeout"),
+                              (0, b"FAILED (Access Denied)"), (0, b"ERROR (Invalid Password)"), (0, b"Fatal Error")):
+            self.execute.reset_mock()
+            self.execute.side_effect = [subprocess.CompletedProcess([], 0, stdout=b""),
+                                        subprocess.CompletedProcess([], code, stdout=message)]
             with self.assertRaisesRegex(ValueError, "SteamCMD workshop_build_item failed"):
                 self.upload()
+            self.assertEqual(self.execute.call_count, 2)
 
         self.fetch.assert_not_called()
+
+    def test_setup_restarts_before_login_and_replaces_broken_install(self):
+        self.execute.side_effect = [subprocess.CompletedProcess([], code, stdout=message) for code, message in (
+            (42, b""), (255, b"Fatal Error: Failed to load steamconsole.dylib"), (0, b""), (0, b""))]
+        steam.run(self.root, "app_update", self.root / "Barotrauma")
+        restart, failed, clean, download = [call.args[0] for call in self.execute.call_args_list]
+        self.assertEqual(restart, failed)
+        self.assertEqual(failed[1:], ["+quit"])
+        self.assertNotEqual(failed[0], clean[0])
+        self.assertEqual(clean[1:], ["+quit"])
+        self.assertEqual(clean[0], download[0])
+        self.assertIn("+login", download)
+
+    def test_setup_failure_never_attempts_login(self):
+        self.execute.side_effect = None
+        self.execute.return_value = subprocess.CompletedProcess([], 0, stdout=b"Fatal Error: broken update")
+        with self.assertRaisesRegex(ValueError, "setup failed"):
+            self.upload()
+        self.assertEqual([call.args[0][1:] for call in self.execute.call_args_list], [["+quit"], ["+quit"]])
+
+    def test_interrupted_download_resumes_in_place(self):
+        self.execute.side_effect = [subprocess.CompletedProcess([], code, stdout=message) for code, message in (
+            (0, b""), (0, b"Error! App '602960' state is 0x202 after update job."),
+            (8, b"ERROR! Timeout downloading manifest"), (0, b"Success!"))]
+        steam.run(self.root, "app_update", self.root / "Barotrauma")
+        _, first, second, third = self.execute.call_args_list
+        self.assertEqual(first, second)
+        self.assertEqual(second, third)
+
+    def test_only_retry_transient_download_failures(self):
+        settings = b'"csecManifestDownloadTimeout" = "300"\r\n"DepotDownloadProgressTimeout" = "300"\r\n'
+        for message, reason, attempts in (
+            (b"ERROR (Invalid Password)", "STEAM_CONFIG_VDF", 1),
+            (b"FAILED (Steam Guard)", "STEAM_CONFIG_VDF", 1),
+            (b"Logging in user... FAILED", "login did not complete", 1),
+            (b"ERROR! Access Denied", "denied access", 1),
+            (b"ERROR! No subscription", "license", 1),
+            (b"ERROR! Disk write failure", "drive", 1),
+            (b"ERROR! App '602960' state is 0x6 after update job.", "0x6", 1),
+            (b"ERROR! App '602960' state is 0x602 after update job.", "0x602", 3),
+            (b"ERROR! Timeout", "interrupted", 3),
+            (b"ERROR! No Connection", "interrupted", 3),
+            (b"ERROR! Waiting for user info...OK", "did not complete the command", 1),
+        ):
+            with self.subTest(message=message), tempfile.TemporaryDirectory() as scratch:
+                self.execute.reset_mock()
+                self.execute.side_effect = [subprocess.CompletedProcess([], 0, stdout=b"")] + [
+                    subprocess.CompletedProcess([], 8, stdout=settings + b"workshop_build private text " + message)] * 3
+                with self.assertRaisesRegex(ValueError, reason) as error:
+                    steam.run(Path(scratch), "app_update", self.root / "Barotrauma")
+                self.assertIn("exit 8", str(error.exception))
+                self.assertNotIn("private text", str(error.exception) + self.log.getvalue())
+                self.assertNotIn("workshop_build", str(error.exception) + self.log.getvalue())
+                self.assertEqual(self.execute.call_count, 1 + attempts)
+
+    def test_only_use_current_game_errors_from_content_log(self):
+        log = self.root / "content_log.txt"
+        log.write_bytes(b"AppID 602960 update canceled : Timeout\n")
+        offset = log.stat().st_size
+        with log.open("ab") as stream:
+            stream.write(b"AppID 602960 scheduler finished : removed from schedule (result Not enough disk space)\n"
+                         b"AppID 1007 update canceled : Timeout\n")
+        reason, retry = steam.failure(b"error!", log, offset)
+        self.assertIn("drive", reason)
+        self.assertFalse(retry)
+        self.assertFalse(steam.failure(b"error!", log, log.stat().st_size)[1])
+
+        with log.open("ab") as stream:
+            stream.write(b"AppID 602960 update canceled : Timeout\n")
+        self.assertTrue(steam.failure(b"error!", log, offset)[1])
 
     def test_confirmation_requires_fresh_matching_visibility(self):
         for visibility, previous in ((0, 0), (3, 41)):
