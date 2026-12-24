@@ -253,6 +253,27 @@ class SteamTests(unittest.TestCase):
 
         self.fetch.assert_not_called()
 
+    def test_windows_setup_reuses_updated_executable_after_exit_7(self):
+        self.execute.side_effect = [subprocess.CompletedProcess([], code, stdout=b"") for code in (7, 0, 0)]
+        with patch.object(sys, "platform", "win32"):
+            steam.run(self.root, "app_update", self.root / "Barotrauma")
+
+        initial, restart, download = [call.args[0] for call in self.execute.call_args_list]
+        self.assertEqual(initial, restart)
+        self.assertEqual(initial[1:], ["+quit"])
+        self.assertEqual(download[0], restart[0])
+        self.assertIn("+login", download)
+
+    def test_windows_repeated_exit_7_never_reaches_login(self):
+        self.execute.side_effect = None
+        self.execute.return_value = subprocess.CompletedProcess([], 7, stdout=b"")
+        with patch.object(sys, "platform", "win32"), self.assertRaises(ValueError) as failure:
+            self.upload()
+
+        self.assertIn("SteamCMD setup failed (exit 7)", str(failure.exception))
+        self.assertEqual(self.execute.call_count, 4)
+        self.assertTrue(all(call.args[0][1:] == ["+quit"] for call in self.execute.call_args_list))
+
     def test_setup_restarts_before_login_and_replaces_broken_install(self):
         self.execute.side_effect = [subprocess.CompletedProcess([], code, stdout=message) for code, message in (
             (42, b""), (255, b"Fatal Error: Failed to load steamconsole.dylib"), (0, b""), (0, b""))]

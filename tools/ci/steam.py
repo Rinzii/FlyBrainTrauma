@@ -63,7 +63,8 @@ def initialize(directory, env):
             root = root / "Library/Application Support/Steam"
 
         process = execute(executable, env)
-        if process.returncode == 42:
+        if process.returncode == 42 or (sys.platform == "win32" and process.returncode == 7):
+            print(f"SteamCMD setup exited with {process.returncode}. Restarting in place.", flush=True)
             process = execute(executable, env)
 
         if process.returncode == 0 and b"fatal error" not in process.stdout.lower():
