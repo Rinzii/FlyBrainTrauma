@@ -1,3 +1,4 @@
+using System;
 using Barotrauma;
 using Barotrauma.Items.Components;
 using FarseerPhysics;
@@ -54,6 +55,12 @@ internal static class CrewAction
 
         if (goal.Target is Hull hull)
         {
+            if (goal.Task == CrewTask.Inspect)
+            {
+                return hull == bot.CurrentHull && (MathF.Abs(bot.WorldPosition.X - hull.WorldPosition.X) <= 125f ||
+                    bot.AIController is FlyCrewController { PathSteering.CurrentPath.Finished: true });
+            }
+
             return hull == bot.CurrentHull || goal.Task == CrewTask.Fire && bot.CanSeeTarget(hull);
         }
 

@@ -164,14 +164,17 @@ def runtime_module(root: Path):
 
 
 def mod_version(version: str) -> str:
-    base, marker, revision = version.partition("+rev.")
+    main = "-main." in version
+    base, marker, revision = version.partition("-main." if main else "+rev.")
     if not marker:
         return version
 
-    if not revision.isascii() or not revision.isdecimal() or revision.startswith("0") or int(revision) > 65534:
+    offset = 32768 if main else 0
+    if ("+rev." in base or not revision.isascii() or not revision.isdecimal()
+            or revision.startswith("0") or offset + int(revision) > 65534):
         raise ValueError("Invalid mod revision")
 
-    return f"{base}.{revision}"
+    return f"{base}.{offset + int(revision)}"
 
 
 def verify_layout(root: Path, build: dict, runtime) -> None:

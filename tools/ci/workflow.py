@@ -10,11 +10,10 @@ from xml.etree import ElementTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from package_release import bootstrap, hexadecimal, require_revision
-from release import version_number
+from package_release import ROOT, bootstrap, hexadecimal, require, require_revision
+from release import PROJECT, VERSION_FIELDS, stamp_main, version_number
 
 
-PROJECT = "plugin/Server/FlyBrainTrauma.csproj"
 AMD_SDK = "rocm_sdk_core-7.2.1-py3-none-win_amd64.whl"
 AMD_SHA256 = "f68989d48df71cbfc3cb68bf705dc37c0f56e9666feddb59a1a0f5ff7539fe1c"
 
@@ -83,12 +82,41 @@ def release_matrix(selection, hip, metal):
     return {"include": include}
 
 
-def plan():
+def workshop_version(version):
+    immutable = os.environ["IMMUTABLE_RELEASE"]
+    visibility = os.environ["VISIBILITY"]
+    require(immutable in {"true", "false"} and visibility in {"listed", "unlisted"}, "Invalid Workshop options")
+    if immutable == "true":
+        require(int(version.partition("+rev.")[2] or 0) <= 32768, "Higher revisions are reserved for main")
+        tag = f"v{version}"
+        require(command("git", "tag", "--points-at", os.environ["GITHUB_SHA"], "--list", tag) == tag,
+                f"Tag {tag} must point to this commit for an immutable release")
+        return version
+
+    require(visibility == "unlisted", "Main builds must be unlisted. Select a tagged release for listed uploads.")
+    preview = version.partition("+rev.")[0] + "-main." + os.environ["GITHUB_RUN_NUMBER"]
+    version_number(preview)
+    return preview
+
+
+def stamp():
+    version = os.environ["VERSION"]
+    if "-main." in version:
+        files = {name: (ROOT / name).read_bytes() for name in VERSION_FIELDS}
+        stamp_main(files, version)
+        for name, content in files.items():
+            (ROOT / name).write_bytes(content)
+
+
+def plan(workshop=False):
     branch = os.environ["DEFAULT_BRANCH"]
     version = version_at(os.environ["GITHUB_SHA"], branch)
     expected = {"push": f"refs/tags/v{version}", "workflow_dispatch": f"refs/heads/{branch}"}
     if expected.get(os.environ["GITHUB_EVENT_NAME"]) != os.environ["GITHUB_REF"]:
         raise ValueError("Push the project version tag or dispatch from the default branch")
+    if workshop:
+        require(os.environ["GITHUB_REF"] == "refs/heads/main", "Dispatch Workshop builds from main")
+        version = workshop_version(version)
     matrix = release_matrix(os.getenv("FBT_RELEASE_TARGETS"), os.getenv("FBT_REQUIRE_HIP_HARDWARE", ""),
                             os.getenv("FBT_REQUIRE_METAL_HARDWARE", ""))
     targets = ",".join(row["target"] for row in matrix["include"])
@@ -123,6 +151,7 @@ def review():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    operations = {"plan": plan, "review": review, "windows-hip": windows_hip}
+    operations = {"plan": plan, "workshop": lambda: plan(workshop=True), "stamp": stamp,
+                  "review": review, "windows-hip": windows_hip}
     parser.add_argument("operation", choices=operations)
     operations[parser.parse_args().operation]()

@@ -12,6 +12,7 @@ import tarfile
 import tempfile
 import zipfile
 from pathlib import Path, PurePosixPath
+from xml.etree import ElementTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -21,14 +22,35 @@ from package_release import ROOT, bootstrap, hexadecimal, install, require
 
 ROOTS = ("CMakeLists.txt", "Directory.Build.props", "LICENSE", "README.md", "assets", "engine", "plugin", "package", "release", "tools")
 REPORTS = {"SHA256SUMS", "REVIEW.sha256", "RELEASE.md"}
+PROJECT = "plugin/Server/FlyBrainTrauma.csproj"
+VERSION_FIELDS = {
+    "CMakeLists.txt": "project(FlyBrainTrauma VERSION {} LANGUAGES",
+    "package/filelist.xml": 'modversion="{}"',
+    PROJECT: "<Version>{}</Version>",
+    "plugin/Client/FlyBrainTrauma.Client.csproj": "<Version>{}</Version>",
+    "plugin/Core/FlyBrainTrauma.Core.csproj": "<Version>{}</Version>",
+}
 
 
 def version_number(version):
     install.mod_version(version)
-    fields = version.removeprefix("v").partition("+rev.")[0].split(".")
+    fields = version.removeprefix("v").partition("+rev.")[0].partition("-main.")[0].split(".")
     require(len(fields) == 3 and all(f.isascii() and f.isdecimal() and str(int(f)) == f for f in fields),
             "Expected vX.Y.Z")
     return tuple(map(int, fields))
+
+
+def stamp_main(files, version):
+    if "-main." not in version:
+        return
+    base = ".".join(map(str, version_number(version)))
+    original = ElementTree.fromstring(files[PROJECT]).findtext(".//Version", "")
+    require(".".join(original.split(".")[:3]) == base, "Main version differs from the plugin project")
+    numeric = install.mod_version(version)
+    for name, field in VERSION_FIELDS.items():
+        old = field.format(original).encode()
+        require(files[name].count(old) == 1, f"Expected version {original} in {name}")
+        files[name] = files[name].replace(old, field.format(numeric).encode())
 
 
 def git(folder, *args):
@@ -121,6 +143,7 @@ def source_files(version, revision, local):
                 "plugin/Client/FlyBrainTrauma.Client.csproj", "plugin/Tests/FlyBrainTrauma.Tests.csproj"}
     require(required <= files.keys(), f"Missing sources {sorted(required - files.keys())}")
     verify_source_assets(files)
+    stamp_main(files, version)
 
     identity = {"version": version, "revision": revision, "local": local, "dependencies": bootstrap.DEPENDENCIES}
     files["source.json"] = (json.dumps(identity, sort_keys=True, indent=2) + "\n").encode()
@@ -234,13 +257,16 @@ def changes(version, revision, local):
     require(git(ROOT, "rev-parse", "--is-shallow-repository").strip() == b"false", "Fetch full release history")
     tags = git(ROOT, "tag", "--merged", revision, "--list", "v*").decode().splitlines()
     previous = {}
+    current = version_number(version), 65535 if "-main." in version else int(version.partition("+rev.")[2] or 0)
     for tag in tags:
+        if "-main." in tag:
+            continue
         try:
-            number = version_number(tag)
+            number = version_number(tag), int(tag.partition("+rev.")[2] or 0)
         except ValueError:
             continue
-        if number < version_number(version) or "+rev." in version and tag == "v" + version.partition("+rev.")[0]:
-            previous[number, int(tag.partition("+rev.")[2] or 0)] = tag
+        if number < current:
+            previous[number] = tag
     if not previous:
         return "First tagged release. The crew simulation and HUD ship in one mod. The installer can migrate separate HUD settings."
     baseline = previous[max(previous)]

@@ -21,13 +21,15 @@ class SteamTests(unittest.TestCase):
         self.mod = self.root / "Workshop files"
         self.mod.mkdir()
         (self.mod / "filelist.xml").write_text('<contentpackage name="FlyBrainTrauma" modversion="0.1.7.2"/>')
+        self.version = "0.1.7+rev.2"
+        self.note = "FlyBrainTrauma 0.1.7.2"
         self.item = "3248651076"
         self.entry = {"result": 1, "publishedfileid": self.item, "title": "FlyBrainTrauma",
                       "consumer_app_id": 602960, "visibility": 3, "time_updated": 41}
         self.enterContext(patch.dict(os.environ, {
             "VISIBILITY": "unlisted", "CREATE": "true", "GITHUB_RUN_ATTEMPT": "1",
             "STEAM_USERNAME": "workshop_build", "STEAM_CONFIG_VDF": base64.b64encode(b"config").decode(),
-            "RUNNER_TEMP": str(self.root), "GITHUB_OUTPUT": str(self.root / "output"),
+            "RUNNER_TEMP": str(self.root), "GITHUB_OUTPUT": str(self.root / "output"), "HOME": str(self.root),
         }, clear=True))
         self.enterContext(patch("steam.time.sleep"))
         self.fetch = self.enterContext(patch("steam.urllib.request.urlopen", side_effect=self.reply))
@@ -41,7 +43,15 @@ class SteamTests(unittest.TestCase):
         return io.StringIO(json.dumps({"response": {"publishedfiledetails": [self.entry]}}))
 
     def command(self, args, cwd, env, stdin, stdout, stderr):
-        self.assertEqual((cwd / "config/config.vdf").read_bytes(), b"config")
+        if sys.platform == "darwin":
+            self.assertEqual(env["HOME"], str(cwd))
+            settings = cwd / "Library/Application Support/Steam/config"
+            self.assertFalse((cwd / "config/config.vdf").exists())
+        else:
+            self.assertEqual(env["HOME"], str(self.root))
+            settings = cwd / "config"
+
+        self.assertEqual((settings / "config.vdf").read_bytes(), b"config")
         self.assertFalse(any(name.startswith("STEAM_") for name in env))
         self.assertNotIn(os.environ["STEAM_CONFIG_VDF"], args)
         self.assertEqual(args[args.index("+login") + 1], "workshop_build")
@@ -60,7 +70,7 @@ class SteamTests(unittest.TestCase):
             self.fields = steam.install.read_vdf(manifest)["workshopitem"]
             self.assertEqual(self.fields["appid"], "602960")
             self.assertEqual(self.fields["contentfolder"], self.mod.as_posix())
-            self.assertEqual(self.fields["changenote"], "FlyBrainTrauma 0.1.7.2")
+            self.assertEqual(self.fields["changenote"], self.note)
 
             if self.fields["publishedfileid"] == "0":
                 manifest.write_text(f'"WorkshopItem" {{ "PublishedFileID" "{self.item}" }}')
@@ -74,7 +84,16 @@ class SteamTests(unittest.TestCase):
             steam.main()
 
     def upload(self):
-        self.invoke("publish", "--version", "0.1.7+rev.2", "--content", self.mod)
+        self.invoke("publish", "--version", self.version, "--content", self.mod)
+
+    def main_build(self):
+        self.mod = self.root / "main"
+        self.mod.mkdir()
+        (self.mod / "filelist.xml").write_text('<contentpackage name="FlyBrainTrauma" modversion="0.1.7.32769"/>')
+        self.version = "0.1.7-main.1"
+        self.note = "FlyBrainTrauma (main) 0.1.7-main.1"
+        self.entry["title"] = "FlyBrainTrauma (main)"
+        os.environ["STEAM_WORKSHOP_ID"] = "3248651075"
 
     def test_install_each_host(self):
         for platform in ("win32", "darwin", "linux"):
@@ -97,13 +116,14 @@ class SteamTests(unittest.TestCase):
         self.assertEqual(self.fields["publishedfileid"], "0")
         self.assertEqual(self.fields["title"], "FlyBrainTrauma")
         self.assertIn(self.fields["description"], self.log.getvalue())
+        self.assertIn("STEAM_WORKSHOP_ID", self.log.getvalue())
         self.assertNotIn(self.item, self.log.getvalue())
         self.assertNotIn("Steam output", self.log.getvalue())
         self.assertFalse(self.scratch.exists())
         self.fetch.assert_called_once()
 
     def test_update_both_visibilities(self):
-        os.environ.update(CREATE="false", STEAM_WORKSHOP_ID=self.item)
+        os.environ.update(CREATE="false", STEAM_WORKSHOP_ID=self.item, STEAM_MAIN_WORKSHOP_ID="3248651075")
         for visibility, code in (("listed", "0"), ("unlisted", "3")):
             with self.subTest(visibility=visibility):
                 self.entry["time_updated"] = 41
@@ -117,6 +137,70 @@ class SteamTests(unittest.TestCase):
 
         self.assertEqual(self.fetch.call_count, 4)
 
+    def test_release_preflight_checks_the_destination_without_uploading(self):
+        self.invoke("check", "--version", self.version)
+        with patch.dict(os.environ, GITHUB_RUN_ATTEMPT="2"), self.assertRaisesRegex(ValueError, "new run"):
+            self.invoke("check", "--version", self.version)
+        os.environ["CREATE"] = "false"
+        with self.assertRaisesRegex(ValueError, "Set STEAM_WORKSHOP_ID"):
+            self.invoke("check", "--version", self.version)
+        os.environ["STEAM_WORKSHOP_ID"] = self.item
+        self.invoke("check", "--version", self.version)
+        self.entry["title"] = "FlyBrainTrauma (main)"
+        with self.assertRaisesRegex(ValueError, "existing FlyBrainTrauma"):
+            self.invoke("check", "--version", self.version)
+        self.execute.assert_not_called()
+
+    def test_main_create_and_update(self):
+        self.main_build()
+        self.invoke("preview", "--version", self.version)
+        self.assertIn("Create FlyBrainTrauma (main)", self.log.getvalue())
+        self.assertIn(self.note, self.log.getvalue())
+        self.upload()
+        self.assertEqual(self.fields["publishedfileid"], "0")
+        self.assertEqual(self.fields["visibility"], "3")
+        self.assertEqual(self.fields["title"], "FlyBrainTrauma (main)")
+        self.assertIn(self.fields["description"], self.log.getvalue())
+        self.assertIn("STEAM_MAIN_WORKSHOP_ID", self.log.getvalue())
+
+        os.environ.update(CREATE="false", STEAM_MAIN_WORKSHOP_ID=self.item)
+        self.entry["time_updated"] = 41
+        self.invoke("preview", "--version", self.version)
+        self.assertIn("Update FlyBrainTrauma (main)", self.log.getvalue())
+        self.assertIn("Keep the current description.", self.log.getvalue())
+        self.upload()
+        self.assertEqual(self.fields["publishedfileid"], self.item)
+        self.assertEqual(self.fields["visibility"], "3")
+        self.assertEqual(self.fields["title"], "FlyBrainTrauma (main)")
+        self.assertNotIn("description", self.fields)
+
+    def test_main_rejects_listed_and_wrong_destination(self):
+        self.main_build()
+        with self.assertRaises(ValueError):
+            self.invoke("preview", "--version", "0.1.7-main.0")
+
+        for changes in (dict(VISIBILITY="listed"), dict(STEAM_MAIN_WORKSHOP_ID=self.item), dict(CREATE="false"),
+                        dict(CREATE="false", STEAM_MAIN_WORKSHOP_ID=self.item, STEAM_WORKSHOP_ID=self.item),
+                        dict(CREATE="false", STEAM_MAIN_WORKSHOP_ID=self.item, VISIBILITY="listed")):
+            with self.subTest(changes=changes), patch.dict(os.environ, changes), self.assertRaises(ValueError):
+                self.upload()
+
+        self.fetch.assert_not_called()
+        os.environ.update(CREATE="false", STEAM_MAIN_WORKSHOP_ID=self.item)
+        self.entry["title"] = "FlyBrainTrauma"
+        with self.assertRaises(ValueError):
+            self.upload()
+
+        self.execute.assert_not_called()
+
+    def test_main_confirmation_requires_main_title(self):
+        self.main_build()
+        self.entry["title"] = "FlyBrainTrauma"
+        with self.assertRaises(ValueError) as failure:
+            self.upload()
+
+        self.assertIn("could not be confirmed", str(failure.exception))
+
     def test_fail_before_upload(self):
         for changes in (dict(VISIBILITY="public"), dict(CREATE="yes"), dict(STEAM_USERNAME=""),
                         dict(STEAM_CONFIG_VDF=""), dict(STEAM_CONFIG_VDF="!"), dict(STEAM_CONFIG_VDF=" "),
@@ -127,11 +211,12 @@ class SteamTests(unittest.TestCase):
                 self.upload()
 
         with self.assertRaisesRegex(ValueError, "version mismatch"):
-            steam.publish(self.mod, steam.listing("0.1.7"))
+            steam.publish(self.mod, "0.1.7")
 
         for delimiter in ('"', "\n", "\r"):
             with self.subTest(delimiter=delimiter), self.assertRaisesRegex(ValueError, "Invalid Workshop field"):
-                steam.publish(self.mod, steam.listing("0.1.7+rev.2") | {"description": delimiter})
+                with patch.object(steam, "DESCRIPTION", delimiter):
+                    self.upload()
 
         os.environ.update(CREATE="false", STEAM_WORKSHOP_ID=self.item)
         for mismatch in (dict(title="Other"), dict(consumer_app_id=480), dict(result=9), dict(publishedfileid="42")):
@@ -159,10 +244,10 @@ class SteamTests(unittest.TestCase):
     def test_confirmation_requires_fresh_matching_visibility(self):
         for visibility, previous in ((0, 0), (3, 41)):
             with self.assertRaisesRegex(ValueError, "could not be confirmed"):
-                steam.verify(self.item, visibility, previous)
+                steam.verify(self.item, visibility, previous, steam.TITLE)
 
         with patch.object(steam, "details", side_effect=[TimeoutError(), {"result": 9}, self.entry]):
-            steam.verify(self.item, 3, 40)
+            steam.verify(self.item, 3, 40, steam.TITLE)
 
 
 if __name__ == "__main__":

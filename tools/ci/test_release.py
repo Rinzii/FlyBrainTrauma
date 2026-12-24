@@ -16,7 +16,11 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(release.version_number("v1.10.0"), (1, 10, 0))
         self.assertEqual(release.version_number("v0.1.7+rev.2"), (0, 1, 7))
         self.assertEqual(install.mod_version("0.1.7+rev.2"), "0.1.7.2")
-        for version in ("v1", "0.2", "0.01.0", "v0.1.7-rc", "v1.2.3.4", "v1.2.+3", "../v1.2.3", "v0.1.7+rev.01", "v0.1.7+rev.70000"):
+        self.assertEqual(release.version_number("v0.1.7-main.42"), (0, 1, 7))
+        self.assertEqual(install.mod_version("0.1.7-main.1"), "0.1.7.32769")
+        self.assertEqual(install.mod_version("0.1.7-main.32766"), "0.1.7.65534")
+        for version in ("v1", "0.2", "0.01.0", "v0.1.7-rc", "v1.2.3.4", "v1.2.+3", "../v1.2.3", "v0.1.7+rev.01",
+                        "v0.1.7+rev.70000", "v1.2.3+rev.1-main.1", "v1.2.3-main.1+rev.2", "v1.2.3-main.32767"):
             with self.assertRaises(ValueError):
                 release.version_number(version)
 
@@ -28,8 +32,9 @@ class SourceTests(unittest.TestCase):
         self.assertIn("Combine crew HUD and server", body)
 
     def test_previous_release_orders_revisions_by_number(self):
-        tags = b"v0.1.6\nv0.1.7\nv0.1.7+rev.1\nv0.1.7+rev.10\nv0.1.7+rev.9\n"
-        for version, baseline in (("0.1.8", "v0.1.7+rev.10"), ("0.1.7", "v0.1.6")):
+        tags = b"v0.1.6\nv0.1.7\nv0.1.7+rev.1\nv0.1.7+rev.10\nv0.1.7+rev.9\nv0.1.7-main.11\n"
+        for version, baseline in (("0.1.8", "v0.1.7+rev.10"), ("0.1.7", "v0.1.6"),
+                                  ("0.1.7+rev.10", "v0.1.7+rev.9"), ("0.1.7-main.12", "v0.1.7+rev.10")):
             with self.subTest(version=version), patch.object(release, "git", side_effect=[b"false", tags, b""]):
                 self.assertIn(f"Since {baseline}\n", release.changes(version, "a" * 64, False))
 

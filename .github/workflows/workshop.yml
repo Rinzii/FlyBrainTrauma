@@ -1,11 +1,15 @@
 name: Publish to Steam Workshop
-run-name: FlyBrainTrauma Workshop (${{ inputs.visibility }})
+run-name: FlyBrainTrauma ${{ inputs.immutable_release && 'immutable release' || 'main' }} (${{ inputs.visibility }})
 
 on:
   workflow_dispatch:
     inputs:
+      immutable_release:
+        description: Publish an immutable GitHub Release for the matching version tag and upload it to Steam
+        type: boolean
+        default: false
       visibility:
-        description: Steam Workshop visibility
+        description: Steam Workshop visibility (listed requires an immutable release)
         required: true
         type: choice
         options:
@@ -44,7 +48,9 @@ jobs:
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           FBT_RELEASE_TARGETS: windows-x64-cpu,linux-x64-cpu,macos-x64
-        run: python3 -IB tools/ci/workflow.py plan
+          IMMUTABLE_RELEASE: ${{ inputs.immutable_release }}
+          VISIBILITY: ${{ inputs.visibility }}
+        run: python3 -IB tools/ci/workflow.py workshop
 
   package:
     needs: plan
@@ -88,6 +94,7 @@ jobs:
           GAME_DIR: ${{ steps.game.outputs.game }}
           DOTNET_ROOT_X64: ${{ runner.temp }}/dotnet
         run: |
+          python -IB tools/ci/workflow.py stamp
           python -IB tools/ci/build.py --target "$TARGET" --game-dir "$GAME_DIR"
           python -IB tools/ci/package_release.py --input "out/ci/$TARGET" \
             --version "$VERSION" --revision "$GITHUB_SHA" --out dist
@@ -124,12 +131,20 @@ jobs:
           VISIBILITY: ${{ inputs.visibility }}
           CREATE: ${{ inputs.create }}
         run: |
+          python3 -IB tools/ci/workflow.py stamp
           python3 -IB tools/ci/release.py --input out/ci/releases --out dist \
             --version "$VERSION" --revision "$GITHUB_SHA" --expected-targets "$TARGETS"
           digest=$(cut -d' ' -f1 dist/REVIEW.sha256)
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           python3 -IB tools/ci/steam.py preview --version "$VERSION" >> "$GITHUB_STEP_SUMMARY"
           printf '\nBuild %s at %s\n\nSHA-256 of SHA256SUMS %s\n' "$TARGETS" "$GITHUB_SHA" "$digest" >> "$GITHUB_STEP_SUMMARY"
+      - name: Preview the public GitHub Release
+        if: inputs.immutable_release
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          printf '\n### Publish FlyBrainTrauma v%s to %s\n\nReview RELEASE.md and all attached files in workshop-review.\n\n' "$VERSION" "$GITHUB_REPOSITORY" >> "$GITHUB_STEP_SUMMARY"
+          printf -- '- %s\n' dist/* >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         id: upload
         with:
@@ -139,8 +154,58 @@ jobs:
           compression-level: 0
           retention-days: 7
 
-  publish:
+  immutable:
+    if: inputs.immutable_release
     needs: [plan, bundle]
+    name: Publish immutable GitHub Release
+    permissions:
+      contents: write
+    environment:
+      name: steam-workshop
+      url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts/${{ needs.bundle.outputs.artifact }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      DIGEST: ${{ needs.bundle.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.bundle.outputs.artifact }}
+          merge-multiple: true
+          path: dist
+      - name: Verify the tagged release bundle and combined mod
+        env:
+          TARGETS: ${{ needs.plan.outputs.targets }}
+        run: |
+          python3 -IB tools/ci/workshop.py --input dist --out workshop --version "$VERSION" \
+            --revision "$GITHUB_SHA" --targets "$TARGETS" --digest "$DIGEST"
+      - name: Check the Workshop destination before publishing the release
+        env:
+          STEAM_WORKSHOP_ID: ${{ secrets.STEAM_WORKSHOP_ID }}
+          STEAM_MAIN_WORKSHOP_ID: ${{ secrets.STEAM_MAIN_WORKSHOP_ID }}
+          VISIBILITY: ${{ inputs.visibility }}
+          CREATE: ${{ inputs.create }}
+        run: python3 -IB tools/ci/steam.py check --version "$VERSION"
+      - name: Check that GitHub enforces release immutability
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_SETTINGS_TOKEN }}
+        run: python3 -IB tools/ci/immutable.py check
+      - name: Stage, verify and publish the reviewed assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -IB tools/ci/immutable.py publish
+
+  publish:
+    needs: [plan, bundle, immutable]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && needs.bundle.result == 'success' &&
+      ((inputs.immutable_release && needs.immutable.result == 'success') ||
+       (!inputs.immutable_release && needs.immutable.result == 'skipped' && inputs.visibility == 'unlisted'))
     name: Publish ${{ inputs.visibility }}
     environment:
       name: steam-workshop
@@ -164,6 +229,7 @@ jobs:
           TARGETS: ${{ needs.plan.outputs.targets }}
           DIGEST: ${{ needs.bundle.outputs.digest }}
         run: |
+          python3 -IB tools/ci/workflow.py stamp
           python3 -IB tools/ci/workshop.py --input dist --out workshop --version "$VERSION" \
             --revision "$GITHUB_SHA" --targets "$TARGETS" --digest "$DIGEST"
       - name: Install SteamCMD runtime
@@ -175,6 +241,7 @@ jobs:
           STEAM_USERNAME: ${{ secrets.STEAM_USERNAME }}
           STEAM_CONFIG_VDF: ${{ secrets.STEAM_CONFIG_VDF }}
           STEAM_WORKSHOP_ID: ${{ secrets.STEAM_WORKSHOP_ID }}
+          STEAM_MAIN_WORKSHOP_ID: ${{ secrets.STEAM_MAIN_WORKSHOP_ID }}
           VISIBILITY: ${{ inputs.visibility }}
           CREATE: ${{ inputs.create }}
         run: python3 -IB tools/ci/steam.py publish --version "$VERSION" --content workshop

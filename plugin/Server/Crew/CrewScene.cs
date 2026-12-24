@@ -57,9 +57,9 @@ internal sealed class CrewScene(AICharacter observer, CrewIndex index)
     private readonly List<Hull> rooms = new();
     private readonly List<Gap> gaps = new();
     private readonly List<Order> received = new();
-    private readonly HashSet<Order> processed = new(ReferenceEqualityComparer.Instance);
-    private readonly List<Order> expired = new();
+    private Submarine? surveyed;
 
+    public Dictionary<Hull, ulong?> LastVisit { get; } = new();
     public List<Character> People => people;
     public List<Item> Items => items;
     public List<Hull> Rooms => rooms;
@@ -184,15 +184,24 @@ internal sealed class CrewScene(AICharacter observer, CrewIndex index)
         people.RemoveRange(count, people.Count - count);
     }
 
-    public void RefreshWork()
+    public void RefreshWork(FlyCrewController controller, ulong update)
     {
         var position = observer.WorldPosition;
         index.Equipment.Near(position.X, position.Y, items);
         rooms.Clear();
         gaps.Clear();
+
+        if (observer.Submarine != surveyed)
+        {
+            surveyed = observer.Submarine;
+            LastVisit.Clear();
+        }
+
         if (observer.CurrentHull is { } room)
         {
             rooms.Add(room);
+            LastVisit[room] = update;
+
             foreach (Gap gap in room.ConnectedGaps)
             {
                 if (gap.Removed || !Perception.WithinSight(Vector2.DistanceSquared(observer.WorldPosition, gap.WorldPosition),
@@ -200,19 +209,38 @@ internal sealed class CrewScene(AICharacter observer, CrewIndex index)
                 {
                     continue;
                 }
+
                 if (gap.ConnectedWall != null && gap.Open > 0f && Visible(observer, gap))
                 {
                     gaps.Add(gap);
                 }
+
                 if (gap.ConnectedDoor is { } door ? !Visible(observer, door.Item) : !Visible(observer, gap))
                 {
                     continue;
                 }
+
                 foreach (var entry in gap.linkedTo)
                 {
-                    if (entry is Hull neighbor && !rooms.Contains(neighbor))
+                    if (entry is not Hull neighbor || neighbor == room)
+                    {
+                        continue;
+                    }
+
+                    if (!rooms.Contains(neighbor))
                     {
                         rooms.Add(neighbor);
+                    }
+
+                    if (neighbor.Submarine != surveyed || LastVisit.ContainsKey(neighbor))
+                    {
+                        continue;
+                    }
+
+                    if (gap.ConnectedDoor is { } entrance ? controller.PathSteering.CanAccessDoor(entrance) :
+                        gap.Open >= 1f && gap.Size >= controller.MinGapSize)
+                    {
+                        LastVisit.Add(neighbor, null);
                     }
                 }
             }
@@ -221,34 +249,15 @@ internal sealed class CrewScene(AICharacter observer, CrewIndex index)
 
     public void Listen()
     {
-        var orders = observer.CurrentOrders;
-        if (orders == null || orders.Count == 0)
+        received.Clear();
+        if (observer.CurrentOrders is not { Count: > 0 } orders || !Aware(observer))
         {
-            received.Clear();
-            processed.Clear();
             return;
         }
-        expired.Clear();
-        foreach (var order in processed)
-        {
-            if (!orders.Contains(order))
-            {
-                expired.Add(order);
-            }
-        }
-        foreach (var order in expired)
-        {
-            processed.Remove(order);
-            received.Remove(order);
-        }
+
         foreach (Order order in orders)
         {
-            if (order is not { ManualPriority: > 0 } || !processed.Add(order))
-            {
-                continue;
-            }
-            if (Aware(observer) && (order.OrderGiver is not { } giver || giver == observer ||
-                Hear(observer, giver, Medium.Voice) > 0f || Hear(observer, giver, Medium.Radio) > 0f))
+            if (order is { ManualPriority: > 0 })
             {
                 received.Add(order);
             }

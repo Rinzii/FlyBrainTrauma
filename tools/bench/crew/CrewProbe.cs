@@ -27,6 +27,7 @@ public sealed class CrewProbe : IBarotraumaPlugin
     private int limit;
     private string? script;
     private bool ReactorTest => script is "reactor" or "reactor-manual" or "reactor-signal";
+    private bool PatrolTest => script is "patrol" or "patrol-order";
     private Reactor? reactor;
     private readonly Dictionary<JobPrefab, int> minimums = new();
 
@@ -62,7 +63,7 @@ public sealed class CrewProbe : IBarotraumaPlugin
 
     public void OnContentLoaded()
     {
-        if (ReactorTest || script is "pairrepairs" or "jobtest")
+        if (ReactorTest || PatrolTest || script is "pairrepairs" or "jobtest")
         {
             foreach (JobPrefab job in JobPrefab.Prefabs)
             {
@@ -129,7 +130,7 @@ public sealed class CrewProbe : IBarotraumaPlugin
             return;
         }
 
-        if (script is not ("repairs" or "pairrepairs" or "jobtest"))
+        if (!PatrolTest && script is not ("repairs" or "pairrepairs" or "jobtest"))
         {
             return;
         }
@@ -142,6 +143,36 @@ public sealed class CrewProbe : IBarotraumaPlugin
         var eligible = Item.RepairableItems.Where(i => i.Submarine == bots[0].Submarine && i.CurrentHull != null &&
             i.ParentInventory == null && !i.HasTag(Tags.Ballast) && i.CurrentHull.WaterPercentage < 5 &&
             bots.All(b => i.IsInteractable(b) && !i.IgnoreByAI(b))).OrderByDescending(i => i.CurrentHull.Rect.Width).ThenBy(i => i.ID);
+
+        if (PatrolTest)
+        {
+            var start = eligible.First(i => i.CurrentHull.RoomName == "roomname.junctioncompartment").CurrentHull.WorldRect;
+            for (int i = 0; i < bots.Length; ++i)
+            {
+                bots[i].TeleportTo(new Vector2(start.Center.X + i * 80 - 40, start.Y - start.Height + 105f));
+            }
+
+            jobs = [
+                eligible.First(i => i.Prefab.Identifier == "supercapacitor"),
+                eligible.First(i => i.Prefab.Identifier == "smallpump" && i.CurrentHull.RoomName == "roomname.engineroom")
+            ];
+
+            foreach (var item in jobs)
+            {
+                item.Condition = 0.6f * item.MaxCondition;
+            }
+
+            if (script == "patrol-order")
+            {
+                var order = OrderPrefab.Prefabs["repairsystems"].CreateInstance(OrderPrefab.OrderTargetType.Entity, bots[1])
+                    .WithManualPriority(CharacterInfo.HighestManualOrderPriority);
+                bots[0].SetOrder(order, isNewOrder: true, speak: false);
+                Console.WriteLine($"Crew probe order received {bots[0].CurrentOrders.Contains(order)}, hears {bots[0].CanHearCharacter(bots[1])}");
+            }
+
+            return;
+        }
+
         var mechanical = eligible.First(i => i.GetComponent<Barotrauma.Items.Components.Pump>() != null);
         var electrical = eligible.First(i => i.Prefab.Identifier == "junctionbox" && i.CurrentHull != mechanical.CurrentHull);
         jobs = [electrical, mechanical];
@@ -222,6 +253,14 @@ public sealed class CrewProbe : IBarotraumaPlugin
             }
 
             ++tick;
+
+            if (script == "patrol-order" && tick is 2 or 60)
+            {
+                var scene = Property(bots[0].AIController, "Scene")!;
+                var heard = (List<Order>)Property(scene, "Orders")!;
+                Console.WriteLine($"Crew probe tick {tick}: game orders {bots[0].CurrentOrders.Count}, heard {heard.Count}");
+            }
+
             hud?.Record(tick, read.Target, bots);
             automatic?.Update(tick, bound, bots[0]);
 
@@ -243,7 +282,7 @@ public sealed class CrewProbe : IBarotraumaPlugin
                 equipment!.WriteLine(FormattableString.Invariant($"{tick},{item.ID},{script},{reactor.Temperature:F2},{reactor.TemperatureCritical},{reactor.PowerOn},{reactor.LastUserWasPlayer},{reactor.CurrentlyControlledBySignals},{reactor.LastAIUser?.ID},{visible},{reach}"));
             }
 
-            bool checkpoint = ReactorTest || tick == 1 || tick % 6 == 0 || tick == limit;
+            bool checkpoint = ReactorTest || PatrolTest || tick == 1 || tick % 6 == 0 || tick == limit;
             foreach (AICharacter bot in bots)
             {
                 var brain = bound[bot]!;

@@ -11,7 +11,6 @@ internal static class CrewSenses
     public static void Observe(AICharacter bot, FlyCrewController controller, List<CrewGoal> goals)
     {
         var scene = controller.Scene;
-        scene.RefreshWork();
         float danger = Danger(bot, controller);
         if (danger > 0f)
         {
@@ -126,7 +125,8 @@ internal static class CrewSenses
 
             if (request != null)
             {
-                strength = Math.Max(strength, OrderStrength(request));
+                strength = task == CrewTask.Repair && request.TargetEntity == target
+                    ? 1f : Math.Max(strength, OrderStrength(request));
             }
             else if (strength <= 0f || backup != null && scene.SpecialistNear(target, backup))
             {
@@ -137,35 +137,45 @@ internal static class CrewSenses
         }
     }
 
-    public static void ObserveIdle(AICharacter bot, FlyCrewController controller, List<CrewGoal> goals)
+    public static void ObserveIdle(AICharacter bot, FlyCrewController controller, List<CrewGoal> goals, ulong update)
     {
         if (bot.Submarine is null || bot.CurrentHull is null)
         {
             return;
         }
 
-        foreach (Item item in controller.Scene.Items)
+        var scene = controller.Scene;
+        Order? repairOrder = scene.Orders.Find(IsRepairOrder);
+        foreach (var (room, visited) in scene.LastVisit)
+        {
+            if (room == bot.CurrentHull || !CanInspect(bot, controller, room) ||
+                controller.Regional && room.Submarine != NpcIdentity.Home(bot))
+            {
+                continue;
+            }
+
+            float interest = visited is { } last ? Math.Min(0.8f, 0.3f + (update - last) / 3600f) : 1f;
+            if (room.IsWetRoom)
+            {
+                interest *= 0.7f;
+            }
+
+            goals.Add(new(CrewTask.Inspect, room, interest, repairOrder));
+        }
+
+        foreach (Item item in scene.Items)
         {
             if (CanCheck(bot, item) && CrewScene.Visible(bot, item))
             {
-                goals.Add(new(CrewTask.Check, item, 0.76f));
+                goals.Add(new(CrewTask.Check, item, repairOrder == null ? 0.52f : 0.22f));
             }
         }
 
-        foreach (Character other in controller.Scene.People)
+        foreach (Character other in scene.People)
         {
             if (CrewScene.Visible(bot, other) && CanVisit(bot, controller, other))
             {
-                goals.Add(new(CrewTask.Socialize, other, 0.75f));
-            }
-        }
-
-        foreach (Hull hull in controller.Scene.Rooms)
-        {
-            if (hull != bot.CurrentHull && CanInspect(bot, controller, hull) &&
-                (!controller.Regional || hull.Submarine == NpcIdentity.Home(bot)))
-            {
-                goals.Add(new(CrewTask.Inspect, hull, 0.65f));
+                goals.Add(new(CrewTask.Socialize, other, repairOrder == null ? 0.5f : 0.2f));
             }
         }
     }
@@ -315,8 +325,16 @@ internal static class CrewSenses
     private static float OrderStrength(Order order) =>
         0.75f + 0.2f * Math.Clamp((float)order.ManualPriority / CharacterInfo.HighestManualOrderPriority, 0f, 1f);
 
+    private static bool IsRepairOrder(Order order) =>
+        order.Identifier == "repairsystems" || order.Identifier == "repairmechanical" || order.Identifier == "repairelectrical";
+
     private static bool Applies(Order order, CrewTask task, ISpatialEntity target)
     {
+        if (task == CrewTask.Repair)
+        {
+            return IsRepairOrder(order) && (order.AppropriateSkill.IsEmpty || Requires((Item)target, order.AppropriateSkill.Value));
+        }
+
         if (order.TargetEntity != null && order.TargetEntity != target && (target as Gap)?.FlowTargetHull != order.TargetEntity)
         {
             return false;
@@ -326,9 +344,6 @@ internal static class CrewSenses
         {
             CrewTask.Fire => order.Identifier == "extinguishfires",
             CrewTask.Leak => order.Identifier == "fixleaks",
-            CrewTask.Repair => order.Identifier == "repairsystems" ||
-                order.Identifier == "repairmechanical" && Requires((Item)target, "mechanical") ||
-                order.Identifier == "repairelectrical" && Requires((Item)target, "electrical"),
             CrewTask.Rescue => order.Identifier == "rescue",
             CrewTask.Combat => order.Identifier == "fightintruders",
             _ => false

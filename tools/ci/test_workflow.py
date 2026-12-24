@@ -43,6 +43,8 @@ class WorkflowTests(unittest.TestCase):
             return self.revision
         if args == ("git", "show", f"{self.revision}:plugin/Server/FlyBrainTrauma.csproj"):
             return f"<Project><PropertyGroup><Version>{self.version}</Version></PropertyGroup></Project>"
+        if args == ("git", "tag", "--points-at", self.revision, "--list", "v0.1.7+rev.2"):
+            return args[-1] if self.tag_commit == self.revision else ""
         if args == ("git", "rev-parse", "refs/tags/v0.1.7^{commit}"):
             return self.tag_commit
         self.fail(args)
@@ -93,6 +95,57 @@ class WorkflowTests(unittest.TestCase):
         workflow.plan()
         self.assertIn("targets=macos-x64,linux-x64-cpu", self.outputs.read_text())
         self.assertEqual(self.commands.call_count, 2)
+
+    def test_workshop_main_is_unlisted_and_numbered_per_run(self):
+        self.version = "0.1.7.2"
+        os.environ.update(GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/main",
+                          IMMUTABLE_RELEASE="false", VISIBILITY="unlisted", GITHUB_RUN_NUMBER="42")
+        workflow.plan(workshop=True)
+        self.assertIn("version=0.1.7-main.42", self.outputs.read_text().splitlines())
+        self.assertEqual(self.commands.call_count, 2)
+        for changes in (dict(VISIBILITY="listed"), dict(VISIBILITY="public"), dict(IMMUTABLE_RELEASE=""),
+                        dict(GITHUB_RUN_NUMBER="32767"), dict(GITHUB_RUN_NUMBER="0")):
+            with self.subTest(changes=changes), patch.dict(os.environ, changes), self.assertRaises(ValueError):
+                workflow.plan(workshop=True)
+
+    def test_workshop_immutable_requires_matching_tag_and_main_dispatch(self):
+        os.environ.update(IMMUTABLE_RELEASE="true", VISIBILITY="listed")
+        with self.assertRaisesRegex(ValueError, "from main"):
+            workflow.plan(workshop=True)
+        self.version = "0.1.7.2"
+        os.environ.update(GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/main")
+        for visibility in ("listed", "unlisted"):
+            os.environ["VISIBILITY"] = visibility
+            workflow.plan(workshop=True)
+            self.assertIn("version=0.1.7+rev.2", self.outputs.read_text().splitlines())
+        self.tag_commit = "b" * 64
+        with self.assertRaisesRegex(ValueError, "must point"):
+            workflow.plan(workshop=True)
+        self.version = "0.1.7.32769"
+        with self.assertRaisesRegex(ValueError, "reserved"):
+            workflow.plan(workshop=True)
+
+    def test_workshop_stamp_matches_source_and_leaves_stable_unchanged(self):
+        root = self.outputs.parent
+        files = {name: (workflow.ROOT / name).read_bytes() for name in workflow.VERSION_FIELDS}
+        for name, body in files.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_bytes(body)
+        with patch.object(workflow, "ROOT", root):
+            os.environ["VERSION"] = "0.1.7+rev.2"
+            workflow.stamp()
+            self.assertEqual(files, {name: (root / name).read_bytes() for name in files})
+            original = workflow.ElementTree.fromstring(files[workflow.PROJECT]).findtext(".//Version")
+            base = ".".join(original.split(".")[:3])
+            os.environ["VERSION"] = base + "-main.42"
+            workflow.stamp()
+            for name, field in workflow.VERSION_FIELDS.items():
+                expected = files[name].replace(field.format(original).encode(), field.format(base + ".32810").encode())
+                self.assertEqual((root / name).read_bytes(), expected)
+            with self.assertRaisesRegex(ValueError, "differs"):
+                workflow.stamp_main(files.copy(), "9.9.9-main.1")
+            with self.assertRaisesRegex(ValueError, "CMakeLists"):
+                workflow.stamp_main(files | {"CMakeLists.txt": b""}, os.environ["VERSION"])
 
     def test_hardware_labels_are_opt_in_per_backend(self):
         for hip, metal in (("true", "false"), ("false", "true"), ("true", "true")):

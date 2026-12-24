@@ -20,15 +20,17 @@ namespace fbt
 
     struct BrainWiring
     {
-        std::array<std::vector<std::uint32_t>, 2> lc4;
-        std::array<std::vector<std::uint32_t>, 2> lplc2;
-        std::vector<std::uint32_t> giant_fiber;
-        std::array<std::vector<std::uint32_t>, 2> turn;
-        std::array<std::vector<std::uint32_t>, 2> lc10d{};
-        std::array<std::vector<std::uint32_t>, 2> dna02{};
-        std::array<std::vector<std::uint32_t>, 3> sugar{};
-        std::vector<std::uint32_t> mn9{};
-        std::shared_ptr<const MushroomBody> mushroom{};
+        std::array<std::vector<std::uint32_t>, 2> lc4; // How rapidly an approaching object appears to grow.
+        std::array<std::vector<std::uint32_t>, 2> lplc2; // How large that object appears.
+        std::vector<std::uint32_t> giant_fiber; // Triggers the escape response.
+        std::array<std::vector<std::uint32_t>, 2> turn; // Which way to turn when escaping.
+
+        std::array<std::vector<std::uint32_t>, 2> lc10d{}; // How strongly each target draws attention.
+        std::array<std::vector<std::uint32_t>, 2> dna02{}; // Which target to approach.
+        std::array<std::vector<std::uint32_t>, 3> sugar{}; // Sugar receptors repurposed to signal contact.
+        std::vector<std::uint32_t> mn9{}; // When to start or continue an interaction.
+
+        std::shared_ptr<const MushroomBody> mushroom{}; // Shared wiring for associative learning.
     };
 
     std::expected<BrainWiring, std::string> looming_wiring(const Graph &graph);

@@ -41,17 +41,29 @@ python -IB tools/ci/build.py --target windows-x64-hip --game-dir "$env:FBT_GAME_
 <details>
 <summary>Publishing to the Steam Workshop</summary>
 
-Run **Publish to Steam Workshop** from the default branch in GitHub Actions. It builds one mod for Windows and Linux x64 (CPU) and macOS x64 (Metal). It doesn't need a tag or a GitHub release.
+Run **Publish to Steam Workshop** from main in GitHub Actions. It builds one mod for Windows and Linux x64 (CPU) and macOS x64 (Metal).
 
-Restrict the **steam-workshop** environment to the default branch and set a required reviewer. Add these environment secrets.
+By default, the workflow uploads **FlyBrainTrauma (main)** as unlisted and skips GitHub Releases. The run number gives each build a version. For example, run 1 on 0.1.7.2 produces 0.1.7-main.1. Barotrauma and the assemblies use 0.1.7.32769. The fourth number is 32768 plus the run number.
+
+For a stable release, tag the main commit with its project version (v0.1.7+rev.2 for 0.1.7.2) and select **immutable_release**. The workflow checks the tag, stages the reviewed files in a draft, verifies their checksums and publishes a public, immutable GitHub Release. It then uploads **FlyBrainTrauma** to Steam. Steam defaults to **unlisted** even on updates. Only a tagged release can be **listed**.
+
+Restrict the **steam-workshop** environment to main and set a required reviewer. Add these environment secrets.
 
 - **STEAM_USERNAME** is the login name of the Steam account that owns Barotrauma and the Workshop item.
 - **STEAM_CONFIG_VDF** is the Base64 encoding of that account's authorized SteamCMD config/config.vdf. Follow [Valve's CI login instructions](https://partner.steamgames.com/doc/sdk/uploading?l=english) and refresh the secret if the login expires.
-- **STEAM_WORKSHOP_ID** is the numeric ID of the existing FlyBrainTrauma item. Leave it unset for the first upload.
+- **STEAM_MAIN_WORKSHOP_ID** is the numeric ID of FlyBrainTrauma (main).
+- **STEAM_WORKSHOP_ID** is the numeric ID of the stable FlyBrainTrauma item.
+- **RELEASE_SETTINGS_TOKEN** is only needed for tagged releases. Use a fine-grained GitHub token for this repository with read-only Administration access to [check release immutability](https://docs.github.com/en/rest/repos/repos#check-if-immutable-releases-are-enabled-for-a-repository).
 
-Select **Create** only for the first upload. Check the listing in the run summary and the workshop-review artifact before approving the publish job. Save the new ID from [your Workshop files](https://steamcommunity.com/my/myworkshopfiles/?appid=602960) as STEAM_WORKSHOP_ID. If an upload fails, check there before creating another item.
+On macOS, launch SteamCMD from its own directory with a separate home so the config only contains the build login.
 
-Each run defaults to **unlisted**, even when updating a public item. Select **listed** to make it public. GitHub build artifacts follow the repository's visibility.
+~~~sh
+login_home=$(mktemp -d) && HOME="$login_home" bash ./steamcmd.sh +login "$STEAM_USERNAME"
+~~~
+
+After signing in, run **info** and **quit** in SteamCMD. In the same shell, use the file at "$login_home/Library/Application Support/Steam/config/config.vdf" for STEAM_CONFIG_VDF.
+
+For the first upload of each item, leave that item's ID unset and select **Create**. Review the listing in the run summary and the notes and files in workshop-review before approving publication. Save the new ID from [your Workshop files](https://steamcommunity.com/my/myworkshopfiles/?appid=602960) in the corresponding secret. If an upload fails, check there before creating another item. GitHub build artifacts follow the repository's visibility.
 
 </details>
 

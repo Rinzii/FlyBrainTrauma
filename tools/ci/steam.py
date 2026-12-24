@@ -22,6 +22,7 @@ from package_release import bootstrap, install, require
 
 APP = 602960
 TITLE = "FlyBrainTrauma"
+MAIN_TITLE = "FlyBrainTrauma (main)"
 DESCRIPTION = "FlyBrainTrauma gives each crew bot in Barotrauma its own simulated fruit fly brain. The flies are angy."
 VISIBILITY = {"unlisted": 3, "listed": 0}
 INSTALLERS = {
@@ -55,8 +56,13 @@ def run(directory, command, path):
     require(config, "Empty SteamCMD config")
 
     executable = steamcmd(directory)
+    env = {key: value for key, value in os.environ.items() if not key.startswith("STEAM_")}
     settings = directory / "config"
-    settings.mkdir(exist_ok=True)
+    if sys.platform == "darwin":
+        env["HOME"] = str(directory)
+        settings = directory / "Library/Application Support/Steam/config"
+
+    settings.mkdir(parents=True, exist_ok=True)
     with (settings / "config.vdf").open("xb") as stream:
         stream.write(config)
 
@@ -67,7 +73,6 @@ def run(directory, command, path):
     else:
         arguments = (path,)
 
-    env = {key: value for key, value in os.environ.items() if not key.startswith("STEAM_")}
     process = subprocess.run([executable, *options, "+login", username, "+" + command, *arguments, "+quit"],
                              cwd=directory, env=env, stdin=subprocess.DEVNULL,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -93,18 +98,29 @@ def listing(version):
     visibility = os.environ["VISIBILITY"]
     create = os.environ["CREATE"]
     require(visibility in VISIBILITY and create in {"true", "false"}, "Invalid Workshop options")
-    fields = {"visibility": str(VISIBILITY[visibility]), "changenote": f"{TITLE} {install.mod_version(version)}"}
+    main = "-main." in version
+    require(not main or visibility == "unlisted", "Main builds must be unlisted")
+
+    title = MAIN_TITLE if main else TITLE
+    numeric = install.mod_version(version)
+    fields = {"visibility": str(VISIBILITY[visibility]), "changenote": f"{title} {version if main else numeric}"}
+    if main or create == "true":
+        fields["title"] = title
+
     if create == "true":
-        fields.update(title=TITLE, description=DESCRIPTION)
+        fields["description"] = DESCRIPTION
 
     return fields
 
 
 def preview(fields):
-    action = "Create" if "title" in fields else "Update"
-    print(f"### {action} {TITLE} on the Barotrauma Steam Workshop ({os.environ['VISIBILITY']})\n")
-    if "title" in fields:
+    action = "Create" if "description" in fields else "Update"
+    title = fields.get("title", TITLE)
+    print(f"### {action} {title} on the Barotrauma Steam Workshop ({os.environ['VISIBILITY']})\n")
+    if "description" in fields:
         print(f"**{fields['title']}**\n\n{fields['description']}\n")
+    elif "title" in fields:
+        print(f"**{title}**\n\nKeep the current description.\n")
     else:
         print("Keep the current title and description.\n")
 
@@ -119,12 +135,12 @@ def details(item):
         return json.load(response)["response"]["publishedfiledetails"][0]
 
 
-def matches(entry, item):
+def matches(entry, item, title):
     return (entry.get("result") == 1 and entry.get("publishedfileid") == item
-            and entry.get("consumer_app_id") == APP and entry.get("title") == TITLE)
+            and entry.get("consumer_app_id") == APP and entry.get("title") == title)
 
 
-def verify(item, visibility, previous):
+def verify(item, visibility, previous, title):
     for delay in (0, 2, 4, 8, 16, 30):
         time.sleep(delay)
         try:
@@ -132,7 +148,7 @@ def verify(item, visibility, previous):
         except (urllib.error.URLError, TimeoutError):
             continue
 
-        if (matches(entry, item) and entry.get("visibility") == visibility
+        if (matches(entry, item, title) and entry.get("visibility") == visibility
                 and entry.get("time_updated", 0) > previous):
             return
 
@@ -145,23 +161,30 @@ def valid_id(item):
             and not item.startswith("0") and int(item) < 2**64)
 
 
-def publish(content, fields):
-    item = os.environ.get("STEAM_WORKSHOP_ID", "")
-    previous = 0
-    if "title" in fields:
+def destination(fields):
+    title = fields.get("title", TITLE)
+    id_key = "STEAM_MAIN_WORKSHOP_ID" if title == MAIN_TITLE else "STEAM_WORKSHOP_ID"
+    item = os.environ.get(id_key, "")
+    if os.environ["CREATE"] == "true":
         require(not item and os.environ["GITHUB_RUN_ATTEMPT"] == "1",
-                "Create requires a new run and no STEAM_WORKSHOP_ID. Check your Workshop items first.")
-        item = "0"
-    else:
-        require(valid_id(item), "Set STEAM_WORKSHOP_ID to the existing item ID or choose Create for the first upload")
-        entry = details(item)
-        require(matches(entry, item), "Expected the existing FlyBrainTrauma item for Barotrauma")
-        previous = entry["time_updated"]
+                f"Create requires a new run and no {id_key}. Check your Workshop items first.")
+        return "0", 0, id_key
 
+    require(valid_id(item), f"Set {id_key} to the existing item ID or choose Create for the first upload")
+    require(os.environ.get("STEAM_MAIN_WORKSHOP_ID") != os.environ.get("STEAM_WORKSHOP_ID"),
+            "Use separate Workshop items for main and tagged releases")
+    entry = details(item)
+    require(matches(entry, item, title), f"Expected the existing {title} item for Barotrauma")
+    return item, entry["time_updated"], id_key
+
+
+def publish(content, version):
+    fields = listing(version)
     root = ElementTree.parse(content / "filelist.xml").getroot()
-    require(root.get("name") == TITLE and fields["changenote"] == f"{TITLE} {root.get('modversion')}",
+    require(root.get("name") == TITLE and root.get("modversion") == install.mod_version(version),
             "Workshop content version mismatch")
 
+    item, previous, id_key = destination(fields)
     settings = {"appid": str(APP), "publishedfileid": item, "contentfolder": content.resolve().as_posix(), **fields}
     with tempfile.TemporaryDirectory() as scratch:
         directory = Path(scratch)
@@ -179,11 +202,11 @@ def publish(content, fields):
         published = install.read_vdf(manifest)["workshopitem"]["publishedfileid"]
         require(valid_id(published) and item in {"0", published}, "Check the uploaded item ID in Steam before retrying")
 
-    verify(published, int(fields["visibility"]), previous)
+    verify(published, int(fields["visibility"]), previous, fields.get("title", TITLE))
     print(f"Verified {fields['changenote']} on the Barotrauma Workshop ({os.environ['VISIBILITY']}).")
 
     if item == "0":
-        print("Save the ID from your Steam Workshop files as STEAM_WORKSHOP_ID before the next run.")
+        print(f"Save the ID from your Steam Workshop files as {id_key} before the next run.")
 
 
 def main():
@@ -191,6 +214,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("install")
     commands.add_parser("preview").add_argument("--version", required=True)
+    commands.add_parser("check").add_argument("--version", required=True)
     upload = commands.add_parser("publish")
     upload.add_argument("--version", required=True)
     upload.add_argument("--content", type=Path, required=True)
@@ -200,8 +224,10 @@ def main():
         download_game()
     elif args.command == "preview":
         preview(listing(args.version))
+    elif args.command == "check":
+        destination(listing(args.version))
     else:
-        publish(args.content, listing(args.version))
+        publish(args.content, args.version)
 
 
 if __name__ == "__main__":

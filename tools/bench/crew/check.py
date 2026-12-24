@@ -46,6 +46,35 @@ def check_reactor(actors, items, ticks):
         raise ValueError("Shutdown during manual or signal control")
 
 
+def check_patrol(actors, items, ordered):
+    if {rows[0]["prefab"] for rows in items.values()} != {"smallpump", "supercapacitor"}:
+        raise ValueError("Missing patrol equipment")
+
+    for actor, rows in actors.items():
+        rooms = {r["hull"] for r in rows if r["hull"]}
+        print(actor, "rooms entered", len(rooms))
+        if len(rooms) < 5:
+            raise ValueError(f"{actor} only visited {len(rooms)} rooms")
+
+        if ordered and rows[0]["role"] == "engineer" and not any(
+            r["objective"] == "repairsystems" and r["goal"].startswith("Inspect:") for r in rows
+        ):
+            raise ValueError("The engineer never searched under the repair order")
+
+        for item, readings in items.items():
+            if readings[0]["visible"] or readings[0]["reach"]:
+                raise ValueError(f"{item} was not hidden at the start")
+
+            target = f"Repair:{item}"
+            seen = next((int(r["tick"]) for r in readings if actor in r["visible"].split()), None)
+            offer = next((int(r["tick"]) for r in rows if target in (r["left"], r["right"])), None)
+            if offer is not None and (seen is None or offer < seen):
+                raise ValueError(f"{actor} sensed {item} before seeing it")
+
+            if any(r["fixer"] == actor for r in readings) and not any(r["goal"] == target for r in rows):
+                raise ValueError(f"{actor} repaired {item} without choosing it")
+
+
 def check(folder, require_repairs):
     run = json.loads((folder / "run.json").read_text())
     log = (folder / "server.log").read_text()
@@ -96,20 +125,24 @@ def check(folder, require_repairs):
 
     completed = 0
     jobtest = "Crew probe tick 0: fbt debug jobtest all" in log
+    patrol = run.get("script") in ("patrol", "patrol-order")
+    if patrol:
+        check_patrol(actors, items, run["script"] == "patrol-order")
+
     for item, rows in items.items():
         fixers = {r["fixer"] for r in rows if r["fixer"]}
         last_fix = next((r["tick"] for r in reversed(rows) if r["fixer"]), None)
         start, end = float(rows[0]["condition"]), float(rows[-1]["condition"])
         full = next((int(r["tick"]) for r in rows if r.get("full") == "True" or "full" not in r and float(r["condition"]) >= 100), None)
         engaged = any(float(b["condition"]) > float(a["condition"]) and a["fixer"] in actors for a, b in zip(rows, rows[1:]))
-        damaged = start < 100 if jobtest else start <= 25.01
+        damaged = start == 60 if patrol else start < 100 if jobtest else start <= 25.01
         if damaged and full and engaged and fixers <= actors.keys():
             completed += 1
 
         print(item, rows[0]["prefab"], "condition", start, "to", end, "full tick", full, "fixers", sorted(fixers), "last fixing tick", last_fix,
               "visible samples", sum(bool(r["visible"]) for r in rows), "in reach", sum(bool(r["reach"]) for r in rows))
 
-    if require_repairs and (len(items) != 2 or completed != 2):
+    if (require_repairs or patrol) and (len(items) != 2 or completed != 2):
         raise ValueError(f"Expected both damaged devices repaired by the bound crew in {folder}")
 
 

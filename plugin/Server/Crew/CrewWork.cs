@@ -161,7 +161,9 @@ internal sealed class CrewWork
     private void Scan(AICharacter bot, FlyCrewController controller, ulong update)
     {
         goals.Clear();
+        controller.Scene.RefreshWork(controller, update);
         CrewSenses.Observe(bot, controller, goals);
+
         for (int i = cooldowns.Count - 1; i >= 0; --i)
         {
             if (cooldowns[i].Until <= update)
@@ -184,12 +186,12 @@ internal sealed class CrewWork
         else if (Goal is null && first is null)
         {
             goals.Clear();
-            CrewSenses.ObserveIdle(bot, controller, goals);
             if (phase != 0)
             {
                 return;
             }
 
+            CrewSenses.ObserveIdle(bot, controller, goals, update);
             foreach (CrewGoal candidate in goals)
             {
                 Consider(candidate);
@@ -208,7 +210,10 @@ internal sealed class CrewWork
             if (candidate.Idle && candidate.Target is Entity target)
             {
                 uint sample = (attention ^ target.ID) * 0x9e3779b9u;
-                gain *= 0.82f + (sample >> 24) / 710f;
+                float preference = (sample >> 24) / 255f;
+                gain = candidate.Task == CrewTask.Inspect
+                    ? candidate.Strength - MathF.Min(distance / 300f, 0.1f) - preference * 0.08f
+                    : gain * (0.82f + preference * 0.36f);
             }
 
             var sensed = candidate with { Strength = Math.Clamp(gain, 0.2f, 1f) };
