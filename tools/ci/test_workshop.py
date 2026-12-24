@@ -75,6 +75,25 @@ class WorkshopTests(unittest.TestCase):
         self.assertCountEqual([entry.get("platforms") for entry in assemblies], ["Windows", "Windows", "Mac", "Mac"])
         self.assertFalse((self.content / "Linux").exists())
 
+    def test_mixed_manifest_line_endings(self):
+        original = package.mod_files
+
+        def windows_newlines(source, build):
+            files = original(source, build)
+            if build["target"] == "windows-x64-hip":
+                for name in ("FlyBrainTrauma/PluginInfo.xml", "FlyBrainTrauma/filelist.xml"):
+                    files[name] = files[name].replace(b"\n", b"\r\n")
+
+            return files
+
+        with patch.object(package, "mod_files", side_effect=windows_newlines):
+            self.bundle("windows-x64-hip", "macos-x64")
+
+        self.stage()
+
+        for name in ("PluginInfo.xml", "filelist.xml"):
+            self.assertNotIn(b"\r", (self.content / name).read_bytes())
+
     def test_all_release_targets(self):
         targets = release.bootstrap.TARGETS
         self.bundle(*targets)
@@ -130,6 +149,10 @@ class WorkshopTests(unittest.TestCase):
 
     def test_conflicting_mac_assembly(self):
         self.check_mac_conflict("Mac/Client/FlyBrainTrauma.Client.dll", lambda body: body + b"arm64")
+
+    def test_conflicting_plugin_info(self):
+        self.check_mac_conflict("PluginInfo.xml", lambda body: body.replace(b'notsyncedinmultiplayer="true"',
+                                                                          b'notsyncedinmultiplayer="false"'))
 
     def test_review_mismatches(self):
         self.bundle("macos-x64")

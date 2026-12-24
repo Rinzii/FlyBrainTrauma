@@ -117,8 +117,9 @@ def assemble(plugin_dir: Path, library: Path, graph: Path, templates: Path, out:
     for directory in (client, native, data):
         directory.mkdir(parents=True)
 
-    shutil.copy2(templates / "filelist.xml", root / "filelist.xml")
-    info.write(root / "PluginInfo.xml", encoding="utf-8", xml_declaration=True)
+    filelist = (templates / "filelist.xml").read_bytes()
+    (root / "filelist.xml").write_bytes(filelist.replace(b"\r\n", b"\n"))
+    (root / "PluginInfo.xml").write_bytes(ElementTree.tostring(info.getroot(), encoding="utf-8", xml_declaration=True))
 
     for name in PLUGIN_FILES[:-1]:
         shutil.copy2(plugin_dir / name, server / name)

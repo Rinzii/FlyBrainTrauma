@@ -45,6 +45,9 @@ def stage(folder, out, version, revision, targets, digest, *, skip_tests=False):
             elif name not in notices:
                 continue
 
+            if name in {"PluginInfo.xml", "filelist.xml"}:
+                body = body.replace(b"\r\n", b"\n")
+
             if name == "Mac/Server/FlyBrainTrauma.deps.json" and name in content:
                 content[name] = merge_mac_dependencies(content[name], body, version)
             else:
