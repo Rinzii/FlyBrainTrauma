@@ -1,6 +1,7 @@
 #pragma once
 
 #include "fbt.h"
+#include "ticket.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -23,6 +24,8 @@ namespace fbt::activity
         void record(std::span<const std::uint32_t> counts, const fbt_command &command);
         fbt_status read(std::span<std::uint32_t> counts, std::uint64_t &step, std::uint32_t &steps, std::uint32_t &missed);
         void close() { m_closed.store(true); }
+
+        const std::uint64_t ticket = next_ticket();
 
     private:
         static constexpr unsigned capacity = 16;

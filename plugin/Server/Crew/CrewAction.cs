@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using Barotrauma;
 using Barotrauma.Items.Components;
 using FarseerPhysics;
@@ -8,7 +9,6 @@ namespace FlyBrainTrauma;
 
 internal static class CrewAction
 {
-    private const float LowFuelPercent = 10f;
     private const float LowOxygenPercent = 10f;
 
     private sealed class ReplaceTank(Character bot, ItemContainer gear, AIObjectiveManager manager)
@@ -44,9 +44,11 @@ internal static class CrewAction
         return body.GetColliderBottom().Y >= deck - 0.1f;
     }
 
+    public static bool CanDouse(Character bot) => bot.Inventory?.FindItemByTag(Tags.FireExtinguisher) is { Condition: > 0f };
+
     public static bool InReach(Character bot, CrewGoal goal)
     {
-        if (goal.Target == bot || goal.Task == CrewTask.Oxygen)
+        if (goal.Target == bot || goal.Task is CrewTask.Oxygen or CrewTask.Undress or CrewTask.Fire or CrewTask.Prune)
         {
             return true;
         }
@@ -70,13 +72,13 @@ internal static class CrewAction
 
         if (goal.Target is Hull hull)
         {
-            if (goal.Task == CrewTask.Inspect)
+            if (goal.Visit)
             {
                 return hull == bot.CurrentHull && (MathF.Abs(bot.WorldPosition.X - hull.WorldPosition.X) <= 125f ||
                     bot.AIController is FlyCrewController { PathSteering.CurrentPath.Finished: true });
             }
 
-            return hull == bot.CurrentHull || goal.Task == CrewTask.Fire && bot.CanSeeTarget(hull);
+            return hull == bot.CurrentHull;
         }
 
         float reach = goal.Task switch
@@ -85,18 +87,22 @@ internal static class CrewAction
             CrewTask.Leak => 200f,
             CrewTask.Follow => 150f,
             CrewTask.Socialize => 180f,
+            CrewTask.Pastime => 120f,
             CrewTask.Wait => 80f,
             _ => 100f
         };
 
         return Vector2.DistanceSquared(bot.WorldPosition, goal.Target.WorldPosition) <= reach * reach &&
-               (goal.Target is Gap gap ? gap.linkedTo.Contains(bot.CurrentHull) : bot.CanSeeTarget(goal.Target));
+               (goal.Target is Gap gap ? CrewScene.Borders(bot.CurrentHull, gap) : bot.CanSeeTarget(goal.Target));
     }
 
     public static AIObjectiveGoTo Navigate(Character bot, AIObjectiveManager manager, CrewGoal goal)
     {
-        return new AIObjectiveGoTo(Destination(goal), bot, manager, getDivingGearIfNeeded: !goal.Idle)
+        bool dressed = (!goal.Idle || goal.Target is Hull { IsWetRoom: true }) && goal.Task != CrewTask.Retreat;
+        bool supplied = bot.AIController is not FlyCrewController { Crew: true, OnBoard: true } crew || CrewSenses.SuitLeft(bot, crew);
+        return new AIObjectiveGoTo(Destination(goal), bot, manager, getDivingGearIfNeeded: dressed && supplied)
         {
+            IsFindDivingGearSubObjective = !dressed,
             AllowGoingOutside = bot.CurrentHull == null && bot.AIController is FlyCrewController { Regional: false },
             IsFollowOrder = goal.Task == CrewTask.Follow,
             IsWaitOrder = goal.Task == CrewTask.Wait,
@@ -113,23 +119,71 @@ internal static class CrewAction
             (CrewTask.DivingGear, _) when bot.AIController is FlyCrewController { OnBoard: true } crew =>
                 DivingGear(bot, manager, crew),
             (CrewTask.Oxygen, Item gear) => OxygenSwap(bot, manager, gear),
-            (CrewTask.Fire, Hull hull) => new AIObjectiveExtinguishFire(bot, hull, manager),
+            (CrewTask.Fire, Hull hull) => new Douse(bot, hull, manager),
+            (CrewTask.Prune, Hull hull) => new Prune(bot, hull, manager),
             (CrewTask.Leak, Gap gap) => new AIObjectiveFixLeak(gap, bot, manager),
             (CrewTask.Repair, Item item) => new AIObjectiveRepairItem(bot, item, manager),
             (CrewTask.Rescue, Character patient) => new Treatment(bot, manager).For(patient),
             (CrewTask.Combat, Character enemy) => new AIObjectiveCombat(bot, enemy, AIObjectiveCombat.CombatMode.Offensive, manager),
-            (CrewTask.Operate, Item item) => Operate(bot, manager, item, goal.Order),
+            (CrewTask.Operate, Item item) when item.GetComponent<Reactor>() is { } reactor && goal.Order?.Option != "shutdown" =>
+                new Tend(bot, reactor, manager, goal.Order, goal.Watching),
+            (CrewTask.Operate, Item item) when item.GetComponent<Steering>() is { } helm && goal.Order?.Option != "navigatetactical" &&
+                bot.AIController is FlyCrewController crew => new Helm(bot, helm, manager, goal.Order, crew.Scene),
+            (CrewTask.Operate, Item) when goal.Order is { } order => Operate(bot, manager, order),
+            (CrewTask.Operate, Item item) when item.GetComponent<PowerContainer>() is { } battery && bot.AIController is FlyCrewController crew =>
+                Recharge(bot, manager, crew, battery),
             (CrewTask.Shutdown, Item item) when item.GetComponent<Reactor>() is { } reactor =>
                 new AIObjectiveOperateItem(reactor, bot, manager, "shutdown".ToIdentifier(), requireEquip: false) { Override = false },
             (CrewTask.Fetch, Item item) => new AIObjectiveGetItem(bot, item, manager, equip: false) { MustBeSpecificItem = true },
+            (CrewTask.Undress, Item suit) => new Stow(bot, suit, manager),
+            (CrewTask.Tidy, Item item) when item.ParentInventory == bot.Inventory => new Stow(bot, item, manager),
+            (CrewTask.Tidy, Item item) => new AIObjectiveCleanupItem(item, bot, manager),
+            (CrewTask.Defend, Item station) => Defend(bot, manager, station),
+            (CrewTask.Drain, Item item) when item.GetComponent<Pump>() is { } pump =>
+                new AIObjectiveOperateItem(pump, bot, manager, "pumpout".ToIdentifier(), requireEquip: false) { Override = false },
+            (CrewTask.Reload, Item item) when item.GetComponent<ItemContainer>() is { } loader => Reload(bot, manager, loader),
+            (CrewTask.Pastime, _) when bot.AIController is FlyCrewController crew => Pastimes.Start(bot, manager, crew, goal),
+            (CrewTask.Errand, _) when goal.Order is { } order && bot.AIController is FlyCrewController crew => crew.Issued(order),
             _ => null
         };
     }
 
+    private static AIObjective? Defend(Character bot, AIObjectiveManager manager, Item station)
+    {
+        if (bot.AIController is not FlyCrewController crew || station.GetComponent<Controller>() is not { } controls)
+        {
+            return null;
+        }
+
+        Turret? gun = null;
+        foreach (var post in crew.Scene.Guns)
+        {
+            if (post.Station == station && (gun == null || crew.Scene.Besieged(post.Gun)))
+            {
+                gun = post.Gun;
+            }
+        }
+
+        return gun == null ? null : new AIObjectiveOperateItem(gun, bot, manager, Identifier.Empty, requireEquip: false,
+            useController: true, controller: controls)
+        {
+            Repeat = true,
+            Override = false
+        };
+    }
+
+    private static AIObjective Reload(Character bot, AIObjectiveManager manager, ItemContainer loader) =>
+        new AIObjectiveContainItem(bot, loader.ContainableItemIdentifiers, loader, manager)
+        {
+            Equip = true,
+            AllowToFindDivingGear = false,
+            GetItemFetchPriority = shell => shell.Container?.HasTag(Tags.TurretAmmoSource) == true ? 0f : 1f
+        };
+
     private static AIObjective DivingGear(Character bot, AIObjectiveManager manager, FlyCrewController crew)
     {
         crew.NeedsDivingGear(bot.CurrentHull, out bool needsSuit, manager);
-        return new AIObjectiveFindDivingGear(bot, needsSuit, manager);
+        return new AIObjectiveFindDivingGear(bot, needsSuit || crew.Scene.Threatened, manager);
     }
 
     public static Item? LowOxygenGear(AICharacter bot, bool carriedOnly)
@@ -191,77 +245,22 @@ internal static class CrewAction
         return swap;
     }
 
-    public static bool NeedsFuel(Item station) => NeedsFuel(station, out _);
-
-    private static bool NeedsFuel(Item station, out Item? remaining)
+    private static AIObjective? Recharge(Character bot, AIObjectiveManager manager, FlyCrewController crew, PowerContainer battery)
     {
-        remaining = null;
-        foreach (Item rod in station.ContainedItems)
+        if (CrewSenses.ChargeRate((AICharacter)bot, crew, battery.Item) is not { } rate)
         {
-            if (!rod.HasTag(Tags.ReactorFuel) || rod.Condition <= 0f)
-            {
-                continue;
-            }
-
-            if (rod.ConditionPercentage >= LowFuelPercent)
-            {
-                return false;
-            }
-
-            if (remaining == null || rod.ConditionPercentage < remaining.ConditionPercentage)
-            {
-                remaining = rod;
-            }
+            return null;
         }
 
-        return true;
+        crew.Scene.ChargeRates[battery] = rate;
+        return new AIObjectiveOperateItem(battery, bot, manager, rate.ToString(CultureInfo.InvariantCulture).ToIdentifier(), requireEquip: false);
     }
 
-    public static void Refuel(Character bot, AIObjectiveManager manager, AIObjectiveOperateItem operation)
-    {
-        if (operation.Option != "powerup" || operation.CurrentSubObjective != null ||
-            operation.Component is not Reactor { PowerOn: true, TemperatureCritical: false } reactor ||
-            !bot.CanInteractWith(reactor.Item, out _, checkLinked: false) || !NeedsFuel(reactor.Item, out var remaining) ||
-            reactor.Item.GetComponent<ItemContainer>() is not { } container)
-        {
-            return;
-        }
-
-        float minimum = remaining == null ? 1f : LowFuelPercent;
-        operation.AddSubObjective(new AIObjectiveContainItem(bot, Tags.ReactorFuel, container, manager)
-        {
-            checkInventory = false,
-            Equip = true,
-            ConditionLevel = minimum,
-            TargetSlot = remaining == null ? null : container.Inventory.FindIndex(remaining),
-            GetItemFetchPriority = rod => rod.Container?.GetComponent<ReactorBase>() == null &&
-                rod.ConditionPercentage >= minimum ? rod.ConditionPercentage / 100f : 0f,
-            RemoveExisting = remaining != null,
-            RemoveExistingPredicate = rod => rod == remaining,
-            RemoveMax = 1,
-            StoreRemovedItems = true
-        });
-    }
-
-    private static AIObjective? Operate(Character bot, AIObjectiveManager manager, Item item, Order? order)
-    {
-        if (order is null)
-        {
-            return item.GetComponent<Reactor>() is { } reactor
-                ? new AIObjectiveOperateItem(reactor, bot, manager, "powerup".ToIdentifier(), requireEquip: false) { Override = false }
-                : null;
-        }
-
-        if (order.TargetItemComponent is Steering steering)
-        {
-            steering.PosToMaintain = steering.Item.Submarine?.WorldPosition;
-        }
-
-        return new AIObjectiveOperateItem(order.TargetItemComponent, bot, manager, order.Option, requireEquip: false,
+    private static AIObjective Operate(Character bot, AIObjectiveManager manager, Order order) =>
+        new AIObjectiveOperateItem(order.TargetItemComponent, bot, manager, order.Option, requireEquip: false,
             useController: order.UseController, controller: order.ConnectedController)
         {
             Repeat = order.Identifier != "setchargepct",
             Override = order.OrderGiver is { IsCommanding: true }
         };
-    }
 }

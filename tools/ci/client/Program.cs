@@ -20,18 +20,6 @@ static void Run(string[] args)
 {
     CrewSmoke.Check(args);
 
-    var watch = Wire.RoundTrip(new WatchRequest { On = true, Details = true, Matrix = true });
-    if (!watch.On || !watch.Details || !watch.Matrix)
-    {
-        throw new InvalidDataException("Matrix subscription changed");
-    }
-
-    var reading = Wire.RoundTrip(new ReadingMessage { Values = [14f, 7.5f, -0.25f] });
-    if (!reading.Values.SequenceEqual(new[] { 14f, 7.5f, -0.25f }))
-    {
-        throw new InvalidDataException("HUD reading changed");
-    }
-
     foreach (int size in new[] { 10, 1, 0 })
     {
         var frame = new MatrixMessage

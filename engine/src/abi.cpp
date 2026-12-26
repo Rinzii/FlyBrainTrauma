@@ -2,6 +2,15 @@
 #include "checkpoint.hpp"
 #include "fbt.h"
 #include "runtime.hpp"
+#if defined(FBT_NATIVE_HELPER)
+    #include "helper_engine.hpp"
+#endif
+
+#include <ccmath/math/expo/exp.hpp>
+#include <ccmath/math/expo/log.hpp>
+#include <ccmath/math/power/sqrt.hpp>
+#include <ccmath/math/trig/atan.hpp>
+#include <ccmath/math/trig/cos.hpp>
 
 #include <cstdint>
 #include <memory>
@@ -11,24 +20,33 @@
 struct fbt_activity
 {
     std::shared_ptr<fbt::activity::Capture> trace;
+#if defined(FBT_NATIVE_HELPER)
+    fbt::helper::Remote remote;
+#endif
 };
 
 struct fbt_snapshot
 {
     std::shared_ptr<fbt::Snapshot> request = std::make_shared<fbt::Snapshot>();
+#if defined(FBT_NATIVE_HELPER)
+    fbt::helper::Remote remote;
+#endif
 };
 
 namespace
 {
-    bool supported_backend(std::uint32_t backend)
-    {
-        return backend == FBT_BACKEND_SCALAR || backend == FBT_BACKEND_HIP || backend == FBT_BACKEND_AUTO || backend == FBT_BACKEND_METAL;
-    }
+#if defined(FBT_NATIVE_HELPER)
+    using Running = fbt::helper::HelperEngine;
+#else
+    using Running = fbt::Engine;
+#endif
+
+    bool supported_backend(std::uint32_t backend) { return backend >= FBT_BACKEND_SCALAR && backend <= FBT_BACKEND_CUDA; }
 
     struct Registry
     {
         std::mutex mutex;
-        std::unordered_map<std::uintptr_t, std::unique_ptr<fbt::Engine>> engines;
+        std::unordered_map<std::uintptr_t, std::unique_ptr<Running>> engines;
         std::uintptr_t next_id = 1;
     };
 
@@ -40,7 +58,7 @@ namespace
         return *instance;
     }
 
-    fbt::Engine *find(fbt_engine *handle)
+    Running *find(fbt_engine *handle)
     {
         Registry &engines = registry();
         std::lock_guard lock(engines.mutex);
@@ -68,7 +86,7 @@ namespace
         return guarded(
             [&]() -> fbt_status
             {
-                fbt::Engine *engine = find(handle);
+                Running *engine = find(handle);
                 if (engine == nullptr)
                 {
                     return FBT_BAD_HANDLE;
@@ -100,11 +118,16 @@ FBT_API fbt_status fbt_activity_start(fbt_engine *engine, uint64_t brain_id, uin
 
     *activity = nullptr;
     return with_engine(engine,
-        [&](fbt::Engine &runtime)
+        [&](Running &running)
         {
             auto capture   = std::make_unique<fbt_activity>();
             capture->trace = std::make_shared<fbt::activity::Capture>(channels);
-            auto status    = runtime.observe(brain_id, capture->trace, body_ids);
+#if defined(FBT_NATIVE_HELPER)
+            auto status = running.observe(brain_id, capture->trace, {body_ids, channels});
+            capture->remote.attach(running.link(), capture->trace->ticket);
+#else
+            auto status = running.observe(brain_id, capture->trace, body_ids);
+#endif
             if (status == FBT_OK)
             {
                 *activity = capture.release();
@@ -121,6 +144,13 @@ FBT_API fbt_status fbt_activity_read(fbt_activity *activity, uint32_t *counts, u
         return FBT_BAD_ARGUMENT;
     }
 
+#if defined(FBT_NATIVE_HELPER)
+    if (activity->remote.attached())
+    {
+        return guarded([&] { return activity->remote.read({counts, channels}, *step, *steps, *missed); });
+    }
+#endif
+
     return activity->trace->read({counts, channels}, *step, *steps, *missed);
 }
 
@@ -133,10 +163,33 @@ FBT_API fbt_status fbt_correlate(uint32_t backend, const float *readings, uint32
         return FBT_BAD_ARGUMENT;
     }
 
-    return guarded([&] { return fbt::activity::correlate(backend, readings, channels, samples, matrix, *used); });
+    return guarded(
+        [&]
+        {
+#if defined(FBT_NATIVE_HELPER)
+            if (const auto status = fbt::helper::correlate(backend, readings, channels, samples, matrix, *used))
+            {
+                return *status;
+            }
+#endif
+
+            return fbt::activity::correlate(backend, readings, channels, samples, matrix, *used);
+        });
 }
 
 FBT_API uint64_t fbt_build_id(void) noexcept { return FBT_BUILD_ID; }
+
+FBT_API uint32_t fbt_supported_backends(void) noexcept { return fbt::gpu::supported_backends(); }
+
+FBT_API float fbt_exp(float value) noexcept { return ccm::exp(value); }
+
+FBT_API float fbt_log(float value) noexcept { return ccm::log(value); }
+
+FBT_API float fbt_cos(float value) noexcept { return ccm::cos(value); }
+
+FBT_API float fbt_atan(float value) noexcept { return ccm::atan(value); }
+
+FBT_API float fbt_sqrt(float value) noexcept { return ccm::sqrt(value); }
 
 FBT_API fbt_status fbt_layout(uint32_t type_id, uint32_t *size, uint32_t *alignment) noexcept
 {
@@ -185,7 +238,7 @@ FBT_API fbt_status fbt_engine_create(const fbt_engine_config *config, fbt_engine
     return guarded(
         [&]() -> fbt_status
         {
-            auto created      = std::make_unique<fbt::Engine>(*config);
+            auto created      = std::make_unique<Running>(*config);
             Registry &engines = registry();
             std::lock_guard lock(engines.mutex);
 
@@ -214,7 +267,7 @@ FBT_API fbt_status fbt_engine_configure_host(fbt_engine *engine, uint32_t backen
         return FBT_BAD_ARGUMENT;
     }
 
-    return with_engine(engine, [&](fbt::Engine &running) { return running.configure(backend, workers, threads, reserve); });
+    return with_engine(engine, [&](Running &running) { return running.configure(backend, workers, threads, reserve); });
 }
 
 FBT_API fbt_status fbt_engine_schedule(
@@ -231,7 +284,7 @@ FBT_API fbt_status fbt_engine_schedule(
         return FBT_BAD_ARGUMENT;
     }
 
-    return with_engine(engine, [&](fbt::Engine &running) { return running.configure(backend, workers, threads, reserve, gpu_limit, ticket); });
+    return with_engine(engine, [&](Running &running) { return running.configure(backend, workers, threads, reserve, gpu_limit, ticket); });
 }
 
 FBT_API fbt_status fbt_schedule_read(fbt_engine *engine, fbt_schedule *schedule) noexcept
@@ -242,7 +295,7 @@ FBT_API fbt_status fbt_schedule_read(fbt_engine *engine, fbt_schedule *schedule)
     }
 
     return with_engine(engine,
-        [&](fbt::Engine &running)
+        [&](Running &running)
         {
             *schedule = running.schedule();
             return FBT_OK;
@@ -254,7 +307,7 @@ FBT_API fbt_status fbt_engine_shutdown(fbt_engine *engine, uint32_t timeout_ms) 
     return guarded(
         [&]() -> fbt_status
         {
-            fbt::Engine *running = find(engine);
+            Running *running = find(engine);
             if (running == nullptr)
             {
                 return FBT_BAD_HANDLE;
@@ -265,7 +318,7 @@ FBT_API fbt_status fbt_engine_shutdown(fbt_engine *engine, uint32_t timeout_ms) 
                 return FBT_WRONG_STATE;
             }
 
-            std::unique_ptr<fbt::Engine> stopped;
+            std::unique_ptr<Running> stopped;
             {
                 Registry &engines = registry();
                 std::lock_guard lock(engines.mutex);
@@ -280,13 +333,13 @@ FBT_API fbt_status fbt_engine_shutdown(fbt_engine *engine, uint32_t timeout_ms) 
 
 FBT_API fbt_status fbt_graph_load(fbt_engine *engine, const char *utf8_path) noexcept
 {
-    return with_engine(engine, [&](fbt::Engine &running) -> fbt_status { return utf8_path == nullptr ? FBT_BAD_ARGUMENT : running.load_graph(utf8_path); });
+    return with_engine(engine, [&](Running &running) -> fbt_status { return utf8_path == nullptr ? FBT_BAD_ARGUMENT : running.load_graph(utf8_path); });
 }
 
 FBT_API fbt_status fbt_brain_create(fbt_engine *engine, const fbt_brain_config *config) noexcept
 {
     return with_engine(engine,
-        [&](fbt::Engine &running) -> fbt_status
+        [&](Running &running) -> fbt_status
         {
             if (config == nullptr || config->reserved != 0)
             {
@@ -299,23 +352,28 @@ FBT_API fbt_status fbt_brain_create(fbt_engine *engine, const fbt_brain_config *
 
 FBT_API fbt_status fbt_brain_release(fbt_engine *engine, uint64_t brain_id) noexcept
 {
-    return with_engine(engine, [&](fbt::Engine &running) { return running.release_brain(brain_id); });
+    return with_engine(engine, [&](Running &running) { return running.release_brain(brain_id); });
+}
+
+FBT_API fbt_status fbt_brain_rouse(fbt_engine *engine, uint64_t brain_id) noexcept
+{
+    return with_engine(engine, [&](Running &running) { return running.rouse(brain_id); });
 }
 
 FBT_API fbt_status fbt_brain_reset(fbt_engine *engine, uint64_t brain_id) noexcept
 {
-    return with_engine(engine, [&](fbt::Engine &running) { return running.reset(brain_id); });
+    return with_engine(engine, [&](Running &running) { return running.reset(brain_id); });
 }
 
 FBT_API fbt_status fbt_brains_reset_all(fbt_engine *engine) noexcept
 {
-    return with_engine(engine, [&](fbt::Engine &running) { return running.reset(std::nullopt); });
+    return with_engine(engine, [&](Running &running) { return running.reset(std::nullopt); });
 }
 
 FBT_API fbt_status fbt_snapshot_start(fbt_engine *engine, uint64_t brain_id, uint32_t loading, fbt_snapshot **snapshot) noexcept
 {
     return with_engine(engine,
-        [&](fbt::Engine &running) -> fbt_status
+        [&](Running &running) -> fbt_status
         {
             if (!snapshot || loading > 1)
             {
@@ -325,6 +383,9 @@ FBT_API fbt_status fbt_snapshot_start(fbt_engine *engine, uint64_t brain_id, uin
             auto handle              = std::make_unique<fbt_snapshot>();
             handle->request->loading = loading == 1;
             const auto status        = running.snapshot(brain_id, handle->request);
+#if defined(FBT_NATIVE_HELPER)
+            handle->remote.attach(running.link(), handle->request->ticket);
+#endif
             *snapshot                = status == FBT_OK ? handle.release() : nullptr;
 
             return status;
@@ -364,7 +425,14 @@ FBT_API fbt_status fbt_snapshot_decode(fbt_snapshot *snapshot, const uint8_t *by
                 return FBT_BAD_ARGUMENT;
             }
 
-            auto &request       = *snapshot->request;
+            auto &request = *snapshot->request;
+#if defined(FBT_NATIVE_HELPER)
+            if (snapshot->remote.attached())
+            {
+                return snapshot->remote.decode(request, std::as_bytes(std::span(bytes, size)));
+            }
+#endif
+
             request.replacement = fbt::Checkpoint::restore(*request.graph, *request.wiring, request.seed, std::as_bytes(std::span(bytes, size)));
             if (!request.replacement)
             {
@@ -379,20 +447,20 @@ FBT_API fbt_status fbt_snapshot_decode(fbt_snapshot *snapshot, const uint8_t *by
 
 FBT_API fbt_status fbt_snapshot_install(fbt_engine *engine, fbt_snapshot *snapshot) noexcept
 {
-    return with_engine(engine, [&](fbt::Engine &running) -> fbt_status { return snapshot ? running.install(snapshot->request) : FBT_BAD_ARGUMENT; });
+    return with_engine(engine, [&](Running &running) -> fbt_status { return snapshot ? running.install(snapshot->request) : FBT_BAD_ARGUMENT; });
 }
 
 FBT_API void fbt_snapshot_free(fbt_snapshot *snapshot) noexcept { delete snapshot; }
 
 FBT_API fbt_status fbt_channel_mute(fbt_engine *engine, uint64_t brain_id, uint32_t muted) noexcept
 {
-    return with_engine(engine, [&](fbt::Engine &running) -> fbt_status { return muted > 1 ? FBT_BAD_ARGUMENT : running.mute(brain_id, muted == 1); });
+    return with_engine(engine, [&](Running &running) -> fbt_status { return muted > 1 ? FBT_BAD_ARGUMENT : running.mute(brain_id, muted == 1); });
 }
 
 FBT_API fbt_status fbt_frame_begin(fbt_engine *engine, const fbt_frame_header *header, fbt_observation **records, uint32_t *capacity) noexcept
 {
     return with_engine(engine,
-        [&](fbt::Engine &running) -> fbt_status
+        [&](Running &running) -> fbt_status
         {
             if (header == nullptr || records == nullptr || capacity == nullptr)
             {
@@ -406,29 +474,29 @@ FBT_API fbt_status fbt_frame_begin(fbt_engine *engine, const fbt_frame_header *h
 FBT_API fbt_status fbt_frame_wait(fbt_engine *engine, const fbt_frame_header *header, fbt_observation **records, uint32_t *capacity) noexcept
 {
     return with_engine(engine,
-        [&](fbt::Engine &running) -> fbt_status
+        [&](Running &running) -> fbt_status
         { return header && records && capacity ? running.frame_begin(*header, records, capacity, true) : FBT_BAD_ARGUMENT; });
 }
 
 FBT_API fbt_status fbt_frame_experiences(fbt_engine *engine, fbt_experience **experiences) noexcept
 {
-    return with_engine(engine, [&](fbt::Engine &running) -> fbt_status { return experiences ? running.experiences(experiences) : FBT_BAD_ARGUMENT; });
+    return with_engine(engine, [&](Running &running) -> fbt_status { return experiences ? running.experiences(experiences) : FBT_BAD_ARGUMENT; });
 }
 
 FBT_API fbt_status fbt_memory_read(fbt_engine *engine, uint64_t brain_id, fbt_memory *reading) noexcept
 {
-    return with_engine(engine, [&](fbt::Engine &running) -> fbt_status { return reading ? running.memory(brain_id, reading) : FBT_BAD_ARGUMENT; });
+    return with_engine(engine, [&](Running &running) -> fbt_status { return reading ? running.memory(brain_id, reading) : FBT_BAD_ARGUMENT; });
 }
 
 FBT_API fbt_status fbt_frame_submit(fbt_engine *engine, uint32_t count) noexcept
 {
-    return with_engine(engine, [&](fbt::Engine &running) { return running.frame_submit(count); });
+    return with_engine(engine, [&](Running &running) { return running.frame_submit(count); });
 }
 
 FBT_API fbt_status fbt_commands_poll(fbt_engine *engine, const fbt_command **records, uint32_t *count, fbt_poll_status *status) noexcept
 {
     return with_engine(engine,
-        [&](fbt::Engine &running) -> fbt_status
+        [&](Running &running) -> fbt_status
         {
             if (records == nullptr || count == nullptr || status == nullptr)
             {
@@ -441,13 +509,13 @@ FBT_API fbt_status fbt_commands_poll(fbt_engine *engine, const fbt_command **rec
 
 FBT_API fbt_status fbt_commands_release(fbt_engine *engine) noexcept
 {
-    return with_engine(engine, [&](fbt::Engine &running) { return running.release_commands(); });
+    return with_engine(engine, [&](Running &running) { return running.release_commands(); });
 }
 
 FBT_API fbt_status fbt_device_read(fbt_engine *engine, fbt_device *device) noexcept
 {
     return with_engine(engine,
-        [&](fbt::Engine &running) -> fbt_status
+        [&](Running &running) -> fbt_status
         {
             if (!device)
             {
@@ -463,7 +531,7 @@ FBT_API fbt_status fbt_device_read(fbt_engine *engine, fbt_device *device) noexc
 FBT_API fbt_status fbt_stats_read(fbt_engine *engine, fbt_stats *stats) noexcept
 {
     return with_engine(engine,
-        [&](fbt::Engine &running) -> fbt_status
+        [&](Running &running) -> fbt_status
         {
             if (stats == nullptr)
             {
@@ -482,7 +550,7 @@ FBT_API fbt_status fbt_worker_detail(fbt_engine *engine, char *detail, uint32_t 
     }
 
     return with_engine(engine,
-        [&](fbt::Engine &running)
+        [&](Running &running)
         {
             running.worker_detail(detail, capacity);
             return FBT_OK;

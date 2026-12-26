@@ -10,13 +10,14 @@ namespace FlyBrainTrauma;
 internal sealed partial class FlyCrew : IDisposable
 {
     private readonly BrainBatch engine;
-    private readonly BrainRoster roster = new();
+    private readonly BrainRoster roster;
     private readonly BrainLibrary library;
     private readonly Action<string> log;
     private readonly Dictionary<AICharacter, CrewBrain> brains = new();
     private readonly HashSet<Character> observed = new();
     private readonly CrewIndex index = new();
     private readonly JobTest jobTest = new();
+    private readonly SceneTest sceneTest;
     private ulong nextCharacters;
     private ulong nextEquipment;
     private readonly CrewChat chat = new();
@@ -32,8 +33,9 @@ internal sealed partial class FlyCrew : IDisposable
     private object? session;
     private BindingMode? automaticRequested;
 
-    public FlyCrew(string graphPath, Action<string> log, ComputeOptions settings)
+    public FlyCrew(string graphPath, Action<string> log, ComputeOptions settings, BrainRoster roster)
     {
+        this.roster = roster;
         engine = BrainBatch.Load(graphPath, settings);
         string root = Environment.GetEnvironmentVariable("FBT_MEMORY_ROOT") ??
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FlyBrainTrauma", "Brains");
@@ -42,6 +44,7 @@ internal sealed partial class FlyCrew : IDisposable
         ServerCost.Profile.Root = Path.Combine(root, "Profiles");
         Calibration = new LiveCalibration(engine, graphPath, root, settings);
         this.log = log;
+        sceneTest = new SceneTest(log);
         log($"FlyBrainTrauma backend {engine.Device}");
     }
 
@@ -51,6 +54,8 @@ internal sealed partial class FlyCrew : IDisposable
     public string Status(AICharacter bot) => brains[bot].Status;
     public string Memory(AICharacter bot) => brains[bot].History.Report();
     public bool Learning => engine.Learning;
+    public bool Foresight { get => index.Foresight; set => index.Foresight = value; }
+    public bool Leisure { get => index.Leisure; set => index.Leisure = value; }
     public DeviceReading Device => engine.Device;
     internal LiveCalibration Calibration { get; }
     public void Configure(ComputeOptions settings) => Calibration.Configure(settings);
@@ -58,8 +63,15 @@ internal sealed partial class FlyCrew : IDisposable
     internal int BrainCount => brains.Count;
     internal Dictionary<AICharacter, CrewBrain>.ValueCollection Members => brains.Values;
 
+    public string TestScene(string[] args) => sceneTest.Run(args, brains.Keys);
+
     public string DebugJobs(string action, List<AICharacter> selected)
     {
+        if (CrewBrain.Views.Contains(action))
+        {
+            return string.Join("\n", selected.Select(bot => brains[bot].Report(action)));
+        }
+
         if (action == "undo")
         {
             return jobTest.Undo();
@@ -68,6 +80,16 @@ internal sealed partial class FlyCrew : IDisposable
         if (action == "jobtest")
         {
             return jobTest.Start(selected, brains);
+        }
+
+        if (action == "rouse")
+        {
+            foreach (var bot in selected)
+            {
+                brains[bot].Rouse();
+            }
+
+            return $"Cleared stuck activity in {(selected.Count == 1 ? $"{selected[0].Name}'s brain" : $"{selected.Count} crew brains")}. What they learned is kept.";
         }
 
         if (action == "measure")
@@ -127,15 +149,26 @@ internal sealed partial class FlyCrew : IDisposable
         }
     }
 
+    public static void Record(BrainRoster roster, CampaignMode mode, XElement root, bool loading)
+    {
+        var infos = mode.CrewManager.GetCharacterInfos(includeReserveBench: true).Where(info => loading || GameLink.Saves(info)).ToArray();
+        foreach (var info in infos)
+        {
+            if (!loading && info.Character is AICharacter bot)
+            {
+                FlyWallets.Settle(bot);
+            }
+        }
+
+        var members = infos.Select(info => ((object)info, info.OriginalName ?? info.Name ?? "", info.IsOnReserveBench));
+        roster.Campaign(mode, root, members, loading);
+    }
+
     public void Campaign(CampaignMode mode, XElement root, bool loading)
     {
         try
         {
-            var members = mode.CrewManager.GetCharacterInfos(includeReserveBench: true)
-                .Where(info => loading || Level.Loaded == null || info.IsNewHire || info.IsOnReserveBench ||
-                    (info.Character != null || info.PendingSpawnToActiveService) && info.Character is not { IsDead: true })
-                .Select(info => ((object)info, info.OriginalName ?? info.Name ?? "", info.IsOnReserveBench));
-            roster.Campaign(mode, root, members, loading);
+            Record(roster, mode, root, loading);
             if (loading)
             {
                 session = null;
@@ -179,17 +212,25 @@ internal sealed partial class FlyCrew : IDisposable
 
     private static bool Eligible(AICharacter bot)
         => !bot.Removed && !bot.IsDead && bot.IsHuman && bot.IsBot && bot.TeamID == CharacterTeamType.Team1 &&
-           !bot.ClientDisconnected && bot.Info is { IsOnReserveBench: false, PermanentlyDead: false };
+           !GameLink.Disconnected(bot) && bot.Info is { IsOnReserveBench: false, PermanentlyDead: false };
 
-    public void SetAutomatic(BindingMode binding)
+    public void SetAutomatic(BindingMode? choice)
     {
-        Binding = binding;
-        automaticRequested = binding;
+        automaticRequested = choice;
         regionalOverride = null;
-
+        Binding = choice ?? BindingMode.Off;
         if (GameMain.GameSession?.GameMode is { } mode)
         {
-            roster.SetAutomatic(mode, binding);
+            roster.SetAutomatic(mode, choice);
+            Binding = roster.Automatic(mode);
+        }
+
+        if (choice is BindingMode.Crew or BindingMode.World)
+        {
+            foreach (var bot in Candidates())
+            {
+                roster.Bind(bot.Info, true);
+            }
         }
 
         pending.Clear();
@@ -239,6 +280,7 @@ internal sealed partial class FlyCrew : IDisposable
             if (resident == null)
             {
                 roster.Bind(bot.Info, true);
+                FlyWallets.Enlist(bot);
             }
             else
             {
@@ -352,6 +394,7 @@ internal sealed partial class FlyCrew : IDisposable
 
         activeResidents.Remove(bot);
         worldBots.Remove(bot);
+        FlyWallets.Settle(bot);
 
         if (watched == brain)
         {
@@ -374,11 +417,16 @@ internal sealed partial class FlyCrew : IDisposable
         ServerCost.BeginFrame();
         library.Poll();
         PollRegions(deltaTime);
+        sceneTest.Update(deltaTime);
         if (GameMain.GameSession is { IsRunning: true, RoundEnding: false, GameMode: { } mode } && !ReferenceEquals(session, mode))
         {
             session = mode;
-            Binding = automaticRequested ?? roster.Automatic(mode);
-            roster.SetAutomatic(mode, Binding);
+            if (automaticRequested is { } choice)
+            {
+                roster.SetAutomatic(mode, choice);
+            }
+
+            Binding = roster.Automatic(mode);
             engine.Learning = roster.Learning(mode);
 #if FBT_PROFILE
             if (Environment.GetEnvironmentVariable("FBT_BENCH_MODE") == "off")
@@ -525,7 +573,7 @@ internal sealed partial class FlyCrew : IDisposable
             present.Add(bot);
             worldBots.Remove(bot);
 
-            if (!roster.Blocked(session) && (Automatic || roster.Bound(bot.Info)) && !brains.ContainsKey(bot) && !excluded.Contains(bot))
+            if (!roster.Blocked(session) && (Automatic && !roster.Released(bot.Info) || roster.Bound(bot.Info)) && !brains.ContainsKey(bot) && !excluded.Contains(bot))
             {
                 pending.Enqueue((bot, false));
             }
@@ -596,17 +644,19 @@ internal sealed partial class FlyCrew : IDisposable
 
         observed.Clear();
         present.Clear();
-        index.Clear();
         nextEquipment = nextCharacters = 0;
         foreach (AICharacter bot in brains.Keys)
         {
             Remove(bot, reason);
         }
+
+        index.Clear();
     }
 
     public void EndRound()
     {
         jobTest.Clear();
+        sceneTest.Clear();
 #if FBT_PROFILE
         engine.EndRecording();
 #endif

@@ -1,6 +1,8 @@
 #include "gpu_batch.hpp"
 #include "model.hpp"
 
+#include <ccmath/math/basic/max.hpp>
+
 #include <algorithm>
 #include <bit>
 #include <chrono>
@@ -20,7 +22,6 @@ namespace fbt::gpu
 
     Batch::Batch(std::unique_ptr<Transport> driver, const Graph &graph, const BrainWiring &wiring) : m_driver(std::move(driver))
     {
-        static_assert(model::delay_slots == ring);
         if (graph.neuron_count > target_mask + 1 || std::ranges::any_of(graph.weight, [](auto w) { return w > weight_mask; }))
         {
             throw std::invalid_argument("graph exceeds lossless device packing");
@@ -33,7 +34,8 @@ namespace fbt::gpu
         {
             const auto start = graph.row_ptr[i];
             const auto end   = graph.row_ptr[i + 1];
-            rows[i]          = {start, graph.sign[i] == 0 ? 0 : end - start, missing, static_cast<float>(graph.sign[i]) * model::weight_per_synapse};
+            rows[i]          = {start, graph.sign[i] == 0 ? 0 : end - start, 0, graph.sign[i]};
+            m_pieces += (rows[i].length + piece_edges - 1) / piece_edges;
             for (auto k = start; k < end; ++k)
             {
                 edges[k] = graph.post_idx[k] | (static_cast<std::uint32_t>(graph.weight[k]) << neuron_bits);
@@ -45,6 +47,7 @@ namespace fbt::gpu
         append(wiring.giant_fiber);
         append(wiring.mn9);
         std::size_t drives = 0;
+        std::size_t pulses = 0;
         for (std::size_t side = 0; side < 2; ++side)
         {
             append(wiring.turn[side]);
@@ -67,7 +70,7 @@ namespace fbt::gpu
                 rows[cell.neuron].gain = 2 * i;
                 for (std::uint32_t channel = 0; channel < 2; ++channel)
                 {
-                    if (const auto k = cell.edge[channel]; k != missing)
+                    if (const auto k = cell.edge[channel]; k != UINT32_MAX)
                     {
                         edges[k] |= (channel + 1) << 30;
                     }
@@ -78,7 +81,7 @@ namespace fbt::gpu
             {
                 append(circuit.output[side]);
                 append(circuit.dopamine[side]);
-                drives += MushroomBody::pattern + circuit.dopamine[side].size();
+                pulses += MushroomBody::pattern + circuit.dopamine[side].size();
             }
 
             m_layout.gains = static_cast<std::uint32_t>(2 * circuit.cells.size());
@@ -86,19 +89,11 @@ namespace fbt::gpu
 
         std::ranges::sort(m_readout);
         m_readout.erase(std::unique(m_readout.begin(), m_readout.end()), m_readout.end());
-        m_layout.neurons        = n;
-        m_layout.outputs        = static_cast<std::uint32_t>(m_readout.size());
-        m_layout.input_stride   = stride(sizeof(Job) + sizeof(float) * m_layout.gains + sizeof(Drive) * drives);
-        m_layout.output_stride  = stride(sizeof(Counters) + sizeof(std::uint32_t) * m_readout.size());
-        m_layout.delay          = model::delay_steps;
-        m_layout.refractory     = model::refractory_steps;
-        m_layout.rest           = model::v_rest;
-        m_layout.reset          = model::v_reset;
-        m_layout.threshold      = model::v_threshold;
-        m_layout.epsilon        = model::idle_epsilon;
-        m_layout.membrane_decay = model::membrane_decay;
-        m_layout.synaptic_decay = model::synaptic_decay;
-        m_layout.coupling       = model::synaptic_coupling;
+        m_layout.model         = model::dynamics;
+        m_layout.neurons       = n;
+        m_layout.outputs       = static_cast<std::uint32_t>(m_readout.size());
+        m_layout.input_stride  = stride(sizeof(Job) + sizeof(std::int32_t) * m_layout.gains + sizeof(Drive) * drives + sizeof(Pulse) * pulses);
+        m_layout.output_stride = stride(sizeof(Counters) + sizeof(std::uint32_t) * m_readout.size());
 
         const std::size_t graph_size = sizeof(Circuit) + rows.size() * sizeof(Row) + (edges.size() + m_readout.size()) * sizeof(std::uint32_t);
         m_connectome                 = m_driver->allocate(graph_size, false);
@@ -116,29 +111,6 @@ namespace fbt::gpu
         m_driver->upload(edge_base, edges.data(), edges.size() * sizeof(std::uint32_t));
         m_driver->upload(outputs, m_readout.data(), m_readout.size() * sizeof(std::uint32_t));
         m_driver->upload(graph_base, &m_layout, sizeof(Circuit));
-        m_image.resize(storage_size(n) / sizeof(std::uint64_t));
-    }
-
-    Grid dispatch_grid(const Buffer &inputs, const Circuit &layout, std::uint32_t brains, std::uint32_t lanes)
-    {
-        const auto *jobs   = static_cast<const std::byte *>(inputs.host.get());
-        const auto steps   = reinterpret_cast<const Job *>(jobs)->steps;
-        std::uint32_t peak = 0;
-        bool stimulated    = false;
-        for (std::uint32_t i = 0; i < brains; ++i)
-        {
-            const auto *job = reinterpret_cast<const Job *>(jobs + i * layout.input_stride);
-            peak            = std::max(peak, job->before.active);
-            stimulated |= job->random != 0 || job->forced != 0;
-        }
-
-        if ((!peak && !stimulated) || (brains >= 32 && peak <= 16384))
-        {
-            return {steps, 0};
-        }
-
-        const auto cells = std::clamp(std::bit_ceil(peak), 4096u, 32768u);
-        return {steps, cells / lanes};
     }
 
     void Batch::reserve(std::size_t size)
@@ -148,7 +120,7 @@ namespace fbt::gpu
             return;
         }
 
-        const auto capacity = std::max(size, m_capacity * 2);
+        const auto capacity = ccm::max(size, m_capacity * 2);
         const auto allocate = [&](std::size_t pitch)
         {
             const auto bytes = pitch * capacity;
@@ -163,48 +135,16 @@ namespace fbt::gpu
 
     void Batch::stage(Brain &brain, Resident &resident)
     {
-        const auto &net  = brain.m_network;
-        const auto bytes = m_image.size() * sizeof(std::uint64_t);
-        auto memory      = m_driver->allocate(bytes, false);
-        std::ranges::fill(m_image, 0);
-        const auto packed = state(m_image.data(), m_layout.neurons);
-        std::fill_n(packed.slot, m_layout.neurons, missing);
-        std::ranges::copy(net.m_idle_g, packed.idle);
-        std::ranges::copy(net.m_spike_counts, packed.counts);
-        std::ranges::copy(net.m_counted, packed.counted);
-        std::ranges::copy(net.m_step_spikes, packed.fired);
-
-        auto active = net.m_active;
-        std::ranges::sort(active, {}, [&](auto id) { return net.m_order[id]; });
-        for (std::uint32_t i = 0; i < active.size(); ++i)
+        const auto &net       = brain.m_network;
+        const auto cells_size = net.m_cells.size() * sizeof(Cell);
+        const auto lists_size = (2 * net.m_cells.size() + m_pieces) * sizeof(std::uint32_t);
+        resident              = {m_driver->allocate(cells_size + lists_size, false), net.active_count(), 0};
+        auto *memory          = static_cast<std::byte *>(resident.storage.get());
+        m_driver->upload(memory, net.m_cells.data(), cells_size);
+        if (resident.active != 0)
         {
-            const auto id     = active[i];
-            const auto from   = net.m_slot[id];
-            const auto &block = net.m_blocks[from / Network::width];
-            const auto lane   = from % Network::width;
-            packed.cells[i]   = {id, static_cast<std::uint16_t>(block.refractory[lane]), 0, block.v[lane], block.g[lane]};
-            packed.slot[id]   = i;
-            packed.order[id]  = net.m_order[id];
-            for (std::uint32_t k = 0; k < ring; ++k)
-            {
-                packed.delay[k * m_layout.neurons + id] = block.delay[k][lane];
-                if (block.delay[k][lane] != 0.0f)
-                {
-                    packed.cells[i].pending |= static_cast<std::uint16_t>(1u << k);
-                }
-            }
+            m_driver->upload(memory + cells_size, net.m_active.data(), resident.active * sizeof(std::uint32_t));
         }
-
-        m_driver->upload(memory.get(), m_image.data(), bytes);
-        resident.storage = std::move(memory);
-        resident.counts  = {net.m_next_order,
-            net.m_total_spikes,
-            net.active_count(),
-            static_cast<std::uint32_t>(net.m_counted.size()),
-            static_cast<std::uint32_t>(net.m_step_spikes.size()),
-            0,
-            0,
-            0};
     }
 
     void Batch::materialize(Brain &brain, const Resident &resident)
@@ -214,43 +154,9 @@ namespace fbt::gpu
             return;
         }
 
-        auto &net    = brain.m_network;
-        const auto n = m_layout.neurons;
-        m_driver->download(m_image.data(), resident.storage.get(), m_image.size() * sizeof(std::uint64_t));
-        const auto packed = state(m_image.data(), n);
-        const auto size   = resident.counts.active;
-        net.m_next_order  = resident.counts.next_order;
-        net.m_active.resize(size);
-        net.m_blocks.clear();
-        net.m_blocks.resize((size + Network::width - 1) / Network::width);
-        std::copy_n(packed.slot, n, net.m_slot.begin());
-        std::copy_n(packed.idle, n, net.m_idle_g.begin());
-        std::copy_n(packed.counts, n, net.m_spike_counts.begin());
-        net.m_counted.assign(packed.counted, packed.counted + resident.counts.counted);
-        net.m_step_spikes.assign(packed.fired, packed.fired + resident.counts.last);
-
-        for (std::uint32_t i = 0; i < size; ++i)
-        {
-            const auto &cell = packed.cells[i];
-            const auto id    = cell.index;
-            if (id >= n || packed.slot[id] != i)
-            {
-                throw std::runtime_error("invalid GPU cell index");
-            }
-
-            net.m_active[i]        = id;
-            net.m_order[id]        = packed.order[id];
-            auto &block            = net.m_blocks[i / Network::width];
-            const auto lane        = i % Network::width;
-            block.v[lane]          = cell.voltage;
-            block.g[lane]          = cell.current;
-            block.refractory[lane] = cell.refractory;
-
-            for (std::uint32_t k = 0; k < ring; ++k)
-            {
-                block.delay[k][lane] = packed.delay[k * n + id];
-            }
-        }
+        auto &net = brain.m_network;
+        m_driver->download(net.m_cells.data(), resident.storage.get(), net.m_cells.size() * sizeof(Cell));
+        net.relist();
     }
 
     void Batch::prepare(Slice &slice, std::uint32_t steps, std::size_t index)
@@ -261,42 +167,33 @@ namespace fbt::gpu
         const auto pulses = brain.prepare(slice.output, slice.observation, slice.stimulus, steps);
         auto *base        = static_cast<std::byte *>(m_inputs.host.get()) + index * m_layout.input_stride;
         auto *job         = reinterpret_cast<Job *>(base);
-        auto *gains       = reinterpret_cast<float *>(job + 1);
+        auto *gains       = reinterpret_cast<std::int32_t *>(job + 1);
+        auto *drives      = reinterpret_cast<Drive *>(gains + m_layout.gains);
+        net.drop_silent_stimuli();
         if (memory.engaged())
         {
-            std::memcpy(gains, memory.gains().data(), sizeof(float) * m_layout.gains);
+            for (std::uint32_t i = 0; i < m_layout.gains; ++i)
+            {
+                gains[i] = memory.gain_units(i / 2, i % 2);
+            }
         }
 
-        auto *drives       = reinterpret_cast<Drive *>(gains + m_layout.gains);
-        std::uint32_t kept = 0;
         for (const auto id: net.m_stimulus_list)
         {
-            const auto probability = net.m_stimulus_probability[id];
-            if (probability > 0.0f)
-            {
-                net.m_stimulus_list[kept] = id;
-                drives[kept++]            = {id, {.probability = probability}};
-            }
-            else
-            {
-                net.m_in_stimulus[id] = 0;
-            }
+            *drives++ = {id, net.m_stimulus_probability[id]};
         }
 
-        net.m_stimulus_list.resize(kept);
-        for (std::size_t i = 0; i < pulses.size(); ++i)
-        {
-            drives[kept + i] = {pulses[i].neuron, {.repeats = pulses[i].repeats}};
-        }
+        std::ranges::copy(pulses, reinterpret_cast<Pulse *>(drives));
 
-        *job = {static_cast<std::uint64_t *>(slice.resident->storage.device),
+        *job = {static_cast<Cell *>(slice.resident->storage.device),
             net.m_seed,
             net.step_index(),
-            steps,
-            kept,
+            steps / window_steps,
+            static_cast<std::uint32_t>(net.m_stimulus_list.size()),
             static_cast<std::uint32_t>(pulses.size()),
             static_cast<std::uint32_t>(memory.engaged()),
-            slice.resident->counts};
+            slice.resident->active,
+            slice.resident->list};
     }
 
     void Batch::finish(Slice &slice, std::uint32_t steps, std::size_t index)
@@ -305,15 +202,15 @@ namespace fbt::gpu
         const auto &counters = *reinterpret_cast<const Counters *>(base);
         const auto *counts   = reinterpret_cast<const std::uint32_t *>(&counters + 1);
         auto &net            = slice.brain->m_network;
-        if (counters.holes || counters.active > m_layout.neurons || counters.counted > m_layout.neurons || counters.last > m_layout.neurons ||
-            counters.spikes < net.m_total_spikes || counters.next_order < slice.resident->counts.next_order)
+        if (counters.active > m_layout.neurons || counters.kept > counters.active)
         {
             throw std::runtime_error("invalid GPU activity counters");
         }
 
-        slice.resident->counts = counters;
+        slice.resident->active = counters.kept;
+        slice.resident->list ^= 1u;
         net.m_step_index += steps;
-        net.m_total_spikes = counters.spikes;
+        net.m_total_spikes += counters.spikes;
         for (std::size_t i = 0; i < m_readout.size(); ++i)
         {
             if (counts[i])
@@ -325,9 +222,8 @@ namespace fbt::gpu
 
         slice.output = slice.brain->finish(slice.output, slice.stimulus.experience, steps);
 
-        if (slice.output.flags & FBT_COMMAND_FLAG_DISCHARGED)
+        if (slice.output.cleared)
         {
-            net.m_next_order = counters.next_order;
             *slice.resident = {};
         }
     }

@@ -121,10 +121,12 @@ TEST_F(RealEngine, FullRingRefusesAFrameAndCountsIt)
     EXPECT_EQ(status.frames_refused, 1u);
     EXPECT_EQ(fbt_commands_release(m_engine), FBT_OK);
 
-    const fbt_frame_header next{4, 1, 34};
+    const fbt_frame_header next{4, 1, 36};
+    const fbt_frame_header uneven{4, 1, 34};
     fbt_observation *writable = nullptr;
     std::uint32_t capacity    = 0;
     EXPECT_EQ(fbt_frame_wait(m_engine, nullptr, &writable, &capacity), FBT_BAD_ARGUMENT);
+    EXPECT_EQ(fbt_frame_wait(m_engine, &uneven, &writable, &capacity), FBT_BAD_ARGUMENT);
     EXPECT_EQ(fbt_frame_wait(m_engine, &next, nullptr, &capacity), FBT_BAD_ARGUMENT);
     EXPECT_EQ(fbt_frame_wait(m_engine, &next, &writable, nullptr), FBT_BAD_ARGUMENT);
 
@@ -139,7 +141,7 @@ TEST_F(RealEngine, FullRingRefusesAFrameAndCountsIt)
     ASSERT_EQ(fbt_stats_read(m_engine, &stats), FBT_OK);
     EXPECT_EQ(stats.frames_submitted, 5u);
     EXPECT_EQ(stats.frames_refused, 1u);
-    EXPECT_EQ(stats.steps_completed, 4u * slice_steps + 34);
+    EXPECT_EQ(stats.steps_completed, 4u * slice_steps + 36);
     EXPECT_EQ(stats.steps_owed, stats.steps_completed);
     EXPECT_EQ(stats.commands_dropped, 0u);
 }

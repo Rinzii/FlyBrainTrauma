@@ -13,7 +13,8 @@ internal sealed class BrainEnvelope
     private const int MaxComponent = 256 * 1024;
     private const int MaxTotal = 1024 * 1024;
     private const int Header = 24;
-    private static ReadOnlySpan<byte> Magic => "FBTENV01"u8;
+    private const uint Current = 1;
+    private static ReadOnlySpan<byte> Magic => "FBTE"u8;
     private sealed record Provider(Func<byte[]> Capture, Func<ReadOnlyMemory<byte>, Action> Prepare);
     private readonly Dictionary<string, Provider> providers = new(StringComparer.Ordinal);
     private Dictionary<string, byte[]> retained = new(StringComparer.Ordinal);
@@ -113,13 +114,9 @@ internal sealed class BrainEnvelope
 
     internal static byte[] Pack(ulong seed, byte[] neural, Dictionary<string, byte[]> parts)
     {
-        if (parts.Count == 0)
-        {
-            return neural;
-        }
-
         byte[] state = new byte[checked(Header + neural.Length + Measure(parts))];
         Magic.CopyTo(state);
+        BinaryPrimitives.WriteUInt32LittleEndian(state.AsSpan(4), Current);
         BinaryPrimitives.WriteUInt64LittleEndian(state.AsSpan(8), seed);
         BinaryPrimitives.WriteInt32LittleEndian(state.AsSpan(16), neural.Length);
         BinaryPrimitives.WriteInt32LittleEndian(state.AsSpan(20), parts.Count);
@@ -140,20 +137,33 @@ internal sealed class BrainEnvelope
 
     internal static ReadOnlySpan<byte> Unpack(ulong seed, ReadOnlySpan<byte> state, out Dictionary<string, byte[]> parts)
     {
-        parts = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-        if (!state.StartsWith("FBTENV"u8))
+        if (state.Length < Header || !state.StartsWith(Magic))
         {
-            return state;
+            throw new InvalidDataException("Invalid brain envelope");
         }
 
-        if (state.Length < Header || !state.StartsWith(Magic) || BinaryPrimitives.ReadUInt64LittleEndian(state[8..]) != seed)
+        switch (BinaryPrimitives.ReadUInt32LittleEndian(state[4..]))
         {
-            throw new InvalidDataException("Invalid brain envelope version or seed");
+            case 1:
+                return UnpackFirst(seed, state, out parts);
+            case > Current:
+                throw new NotSupportedException("A newer version of FlyBrainTrauma saved this brain");
+            default:
+                throw new InvalidDataException("Invalid brain envelope version");
+        }
+    }
+
+    private static ReadOnlySpan<byte> UnpackFirst(ulong seed, ReadOnlySpan<byte> state, out Dictionary<string, byte[]> parts)
+    {
+        parts = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        if (BinaryPrimitives.ReadUInt64LittleEndian(state[8..]) != seed)
+        {
+            throw new InvalidDataException("This brain envelope belongs to another brain");
         }
 
         int length = BinaryPrimitives.ReadInt32LittleEndian(state[16..]);
         int count = BinaryPrimitives.ReadInt32LittleEndian(state[20..]);
-        if (length <= 0 || length > state.Length - Header || count is < 1 or > MaxKeys)
+        if (length <= 0 || length > state.Length - Header || count is < 0 or > MaxKeys)
         {
             throw new InvalidDataException("Invalid brain envelope lengths");
         }

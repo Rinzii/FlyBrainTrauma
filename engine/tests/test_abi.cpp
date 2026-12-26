@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -28,7 +29,7 @@ using fbt::test::custom_graph;
 extern "C" std::uint32_t c_view_size(std::uint32_t type_id);
 extern "C" std::uint32_t c_view_alignment(std::uint32_t type_id);
 
-static_assert(FBT_ABI_VERSION == 2u);
+static_assert(FBT_ABI_VERSION == 1u);
 static_assert(sizeof(fbt_observation) == 48);
 static_assert(offsetof(fbt_observation, binding_version) == 16);
 static_assert(offsetof(fbt_observation, slot) == 20);
@@ -68,7 +69,7 @@ namespace
     constexpr float right_bearing       = 20.0f;
     constexpr float left_bearing        = -20.0f;
 
-    // LC4 left and right (0 1). LPLC2 (2 3). DNp01 (4 5). DNp04 (6 7).
+    // Each pair lists the left neuron first.
     fbt::Graph named_escape_graph()
     {
         constexpr std::uint32_t neurons = 19;
@@ -81,6 +82,7 @@ namespace
                 {},
                 {},
                 {},
+                // LC10d feeds DNa02. Sugar feeds MN9.
                 {{10, 3000}},
                 {{11, 3000}},
                 {},
@@ -276,6 +278,36 @@ TEST(Abi, ReportsItsVersionAndBuild)
     EXPECT_NE(fbt_build_id(), 0u);
 }
 
+TEST(Abi, ListsOnlyBackendsThisMachineCanOpen)
+{
+    const auto found = fbt_supported_backends();
+    EXPECT_NE(found & (1u << FBT_BACKEND_SCALAR), 0u);
+    const auto discrete = (1u << FBT_BACKEND_HIP) | (1u << FBT_BACKEND_CUDA);
+    EXPECT_EQ(found & ~((1u << FBT_BACKEND_SCALAR) | (1u << FBT_BACKEND_METAL) | discrete), 0u);
+    EXPECT_FALSE((found & (1u << FBT_BACKEND_METAL)) && (found & discrete));
+}
+
+TEST(Abi, MathGivesTheSameBitsOnEveryPlatform)
+{
+    const auto bits = [](float value) { return std::bit_cast<std::uint32_t>(value); };
+
+    EXPECT_EQ(bits(fbt_exp(-1.25f)), 0x3e92b0c2u);
+    EXPECT_EQ(bits(fbt_exp(0.7f)), 0x4000e153u);
+    EXPECT_EQ(bits(fbt_exp(3.3f)), 0x41d8e6afu);
+    EXPECT_EQ(bits(fbt_log(0.3f)), 0xbf9a1bc8u);
+    EXPECT_EQ(bits(fbt_log(8.0f)), 0x40051592u);
+    EXPECT_EQ(bits(fbt_log(41.5f)), 0x406e71c3u);
+    EXPECT_EQ(bits(fbt_cos(0.4f)), 0x3f6bcaa7u);
+    EXPECT_EQ(bits(fbt_cos(2.9f)), 0xbf7890b7u);
+    EXPECT_EQ(bits(fbt_cos(6.1f)), 0x3f7bb77bu);
+    EXPECT_EQ(bits(fbt_atan(0.2f)), 0x3e4a2210u);
+    EXPECT_EQ(bits(fbt_atan(1.7f)), 0x3f850052u);
+    EXPECT_EQ(bits(fbt_atan(12.5f)), 0x3fbed7fcu);
+    EXPECT_EQ(bits(fbt_sqrt(0.3f)), 0x3f0c378cu);
+    EXPECT_EQ(bits(fbt_sqrt(2.0f)), 0x3fb504f3u);
+    EXPECT_EQ(bits(fbt_sqrt(1234.5f)), 0x420c8ab4u);
+}
+
 TEST(Abi, RejectsBadConfigsAndHandles)
 {
     fbt_engine *engine                      = nullptr;
@@ -307,6 +339,8 @@ TEST(Abi, ChecksSettingsBeforeChangingTheDevice)
     EXPECT_EQ(fbt_engine_configure(nullptr, FBT_BACKEND_SCALAR, 0, 0), FBT_BAD_HANDLE);
     EXPECT_EQ(fbt_engine_configure(engine, FBT_BACKEND_SCALAR, 1, 0), FBT_OK);
     EXPECT_EQ(fbt_engine_configure(engine, 0, 2, 256), FBT_UNSUPPORTED);
+    EXPECT_EQ(fbt_engine_configure(engine, FBT_BACKEND_CUDA + 1, 2, 256), FBT_UNSUPPORTED);
+    EXPECT_EQ(fbt_engine_configure(engine, FBT_BACKEND_CUDA, 2, 384), FBT_BAD_ARGUMENT);
     EXPECT_EQ(fbt_engine_configure(engine, FBT_BACKEND_HIP, 513, 256), FBT_BAD_ARGUMENT);
     EXPECT_EQ(fbt_engine_configure(engine, FBT_BACKEND_METAL, 2, 384), FBT_BAD_ARGUMENT);
     EXPECT_EQ(fbt_engine_configure_host(engine, FBT_BACKEND_AUTO, 2, 256, 76), FBT_BAD_ARGUMENT);
@@ -450,6 +484,21 @@ TEST_F(AbiEngine, RejectsRecordsThatDoNotMatchTheBinding)
     EXPECT_EQ(commands[0].flags, static_cast<std::uint32_t>(FBT_COMMAND_FLAG_SILENT_INPUT));
     EXPECT_EQ(commands[0].thrust, 0.0f);
     EXPECT_EQ(stats().records_rejected, 5u);
+}
+
+TEST_F(AbiEngine, RousingABrainDischargesItOnce)
+{
+    ASSERT_EQ(fbt_brain_rouse(m_engine, brain_id), FBT_OK);
+    ASSERT_EQ(submit_one(0, looming(right_bearing)), FBT_OK);
+    std::vector<fbt_command> commands = collect(1);
+    ASSERT_EQ(commands.size(), 1u);
+    EXPECT_EQ(commands[0].flags & FBT_COMMAND_FLAG_DISCHARGED, static_cast<std::uint32_t>(FBT_COMMAND_FLAG_DISCHARGED));
+
+    ASSERT_EQ(submit_one(1, looming(right_bearing)), FBT_OK);
+    commands = collect(1);
+    ASSERT_EQ(commands.size(), 1u);
+    EXPECT_EQ(commands[0].flags & FBT_COMMAND_FLAG_DISCHARGED, 0u);
+    EXPECT_EQ(fbt_brain_rouse(m_engine, brain_id + 1), FBT_BAD_ARGUMENT);
 }
 
 TEST_F(AbiEngine, MutedBrainCommandsNothingUntilUnmuted)

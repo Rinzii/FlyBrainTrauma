@@ -8,11 +8,16 @@ namespace FlyBrainTrauma;
 internal sealed class FlyBrainCommand
 {
     public const string Name = "fbt";
-    public const string Help = "fbt debug <command>, bind [name|all|auto [on|off|status]], auto [on|off], reset <name|all>, release [name|all], mute [name|all], unmute [name|all], status [name], watch <name>, save|load <name|all>, export|import|memory <name>, learning <on|off>, backend [auto], benchmark [full|status|cancel|apply|reset], profile [on|off|status|save|reset], regions [on|off|status]";
+    public const string Help = "fbt debug <command>, test scene [scenario], test [status|undo], bind [name|all|auto [on|off|status]], auto [on|off], reset <name|all>, release [name|all], mute [name|all], unmute [name|all], status [name], watch <name>, save|load <name|all>, export|import|memory <name>, learning <on|off>, foresight [on|off], leisure [on|off], backend [auto], benchmark [full|status|cancel|apply|reset], profile [on|off|status|save|reset], regions [on|off|status]";
 
     private readonly FlyCrew crew;
+    private readonly ComputeSettings settings;
 
-    public FlyBrainCommand(FlyCrew crew) => this.crew = crew;
+    public FlyBrainCommand(FlyCrew crew, ComputeSettings settings)
+    {
+        this.crew = crew;
+        this.settings = settings;
+    }
 
     public string Run(string[] args, bool host = true, bool administrator = false)
     {
@@ -26,18 +31,34 @@ internal sealed class FlyBrainCommand
                 return "Run fbt debug hud in the client console.";
             }
 
-            if (action is not ("jobtest" or "jobs" or "measure" or "undo") || action == "undo" && args.Length > 2)
+            if (action == "brain" && args.Length > 2 && args[2].Equals("reset", StringComparison.OrdinalIgnoreCase))
+            {
+                action = "rouse";
+            }
+
+            bool view = action == "jobs" || CrewBrain.Views.Contains(action);
+            if (!view && action is not ("jobtest" or "measure" or "undo" or "rouse") || action == "undo" && args.Length > 2 || action == "rouse" && args.Length < 4)
             {
                 return JobTest.Help;
             }
 
-            if (!host && action != "jobs")
+            if (action == "rouse" && !host && !administrator)
+            {
+                return "Only server administrators can reset crew brains.";
+            }
+
+            if (!host && !view && action != "rouse")
             {
                 return "Use the server console or host account to run job tests.";
             }
         }
 
-        string name = string.Join(' ', args.Skip(debug ? 2 : 1)).Trim();
+        if (action == "test")
+        {
+            return host ? crew.TestScene(args[1..]) : "Use the server console or host account to run test scenes.";
+        }
+
+        string name = string.Join(' ', args.Skip(action == "rouse" ? 3 : debug ? 2 : 1)).Trim();
         if (action == "benchmark" || action == "backend" && name.Equals("auto", StringComparison.OrdinalIgnoreCase))
         {
             if (!host && !administrator)
@@ -135,6 +156,39 @@ internal sealed class FlyBrainCommand
             }
 
             return crew.Learning ? "learning on" : "learning off, existing synaptic changes frozen";
+        }
+
+        if (action == "foresight")
+        {
+            string mode = name.ToLowerInvariant();
+            if (mode is not ("on" or "off" or ""))
+            {
+                return Help;
+            }
+
+            if (mode.Length != 0)
+            {
+                crew.Foresight = mode == "on";
+            }
+
+            return crew.Foresight ? "foresight on" : "foresight off, offers keep their own strength";
+        }
+
+        if (action == "leisure")
+        {
+            string mode = name.ToLowerInvariant();
+            if (mode is not ("on" or "off" or ""))
+            {
+                return Help;
+            }
+
+            if (mode.Length != 0)
+            {
+                crew.Leisure = mode == "on";
+                settings.Pastimes.Set(crew.Leisure ? 1 : 0);
+            }
+
+            return crew.Leisure ? "leisure on, off-duty flies choose their own pastimes" : "leisure off";
         }
 
         if (!debug && action is not ("bind" or "release" or "reset" or "mute" or "unmute" or "status" or "watch" or "save" or "load" or "export" or "import" or "memory") ||

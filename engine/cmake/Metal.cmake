@@ -11,7 +11,7 @@ find_program(FBT_XCRUN xcrun REQUIRED)
 set(FBT_KERNEL "${CMAKE_CURRENT_BINARY_DIR}/fbt_metal.inc")
 add_custom_command(OUTPUT "${FBT_KERNEL}"
     COMMAND Python3::Interpreter -I -B "${FBT_EMBED}" "${FBT_XCRUN}" "${CMAKE_CURRENT_SOURCE_DIR}/src/sparse.metal" "${FBT_KERNEL}"
-    DEPENDS "${FBT_EMBED}" src/sparse.metal src/sparse_kernel.hpp src/gpu_layout.hpp src/rng.hpp VERBATIM)
+    DEPENDS "${FBT_EMBED}" src/sparse.metal src/sparse_kernel.hpp src/gpu_layout.hpp src/neuron.hpp src/rng.hpp VERBATIM)
 
 enable_language(OBJCXX)
 set_source_files_properties(src/mps.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")

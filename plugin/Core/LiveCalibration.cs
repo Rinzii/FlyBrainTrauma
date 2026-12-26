@@ -39,13 +39,14 @@ internal sealed class LiveCalibration : IDisposable
         engine = batch;
         graph = graphPath;
         settings = options;
-        file = Path.Combine(root, "Profiles", "calibration-v1.json");
+        file = Path.Combine(root, "Profiles", $"calibration-{typeof(LiveCalibration).Assembly.GetName().Name}.json");
         var stats = batch.Statistics();
         machine = string.Join("|", AbiCheck.Run().Message, typeof(LiveCalibration).Module.ModuleVersionId,
             stats.GraphChecksum, stats.MotorMapHash, RuntimeInformation.OSDescription, RuntimeInformation.ProcessArchitecture,
             Environment.ProcessorCount, Environment.GetEnvironmentVariable("PROCESSOR_IDENTIFIER"), batch.Device.Name,
             Environment.GetEnvironmentVariable("FBT_WORKERS"), Environment.GetEnvironmentVariable("FBT_METAL_THREADS"),
-            Environment.GetEnvironmentVariable("FBT_HIP_THREADS"), Environment.GetEnvironmentVariable("FBT_QUEUE_FRAMES"));
+            Environment.GetEnvironmentVariable("FBT_HIP_THREADS"), Environment.GetEnvironmentVariable("FBT_CUDA_THREADS"),
+            Environment.GetEnvironmentVariable("FBT_QUEUE_FRAMES"));
 
         try
         {

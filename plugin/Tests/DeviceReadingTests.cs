@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Runtime.InteropServices;
 using Xunit;
 
@@ -14,6 +15,21 @@ public sealed class DeviceReadingTests
         Assert.Equal(24, Marshal.OffsetOf<DeviceReading>(nameof(DeviceReading.AllocatedBytes)).ToInt32());
         Assert.Equal(56, Marshal.OffsetOf<DeviceReading>(nameof(DeviceReading.KernelMs)).ToInt32());
         Assert.Equal(84, Marshal.OffsetOf<DeviceReading>(nameof(DeviceReading.WorkerMs)).ToInt32());
+    }
+
+    [Theory]
+    [InlineData(0b00010u, new[] { 0, 1 })]
+    [InlineData(0b10010u, new[] { 0, 1, 3, 4 })]
+    [InlineData(0b00110u, new[] { 0, 1, 2, 3 })]
+    [InlineData(0b100010u, new[] { 0, 1, 3, 5 })]
+    public void OffersOnlyBackendsTheMachineHas(uint supported, int[] offered)
+        => Assert.Equal(offered, Enumerable.Range(0, 6).Where(backend => Backends.Offers(supported, backend)));
+
+    [Fact]
+    public void TheEngineCanOpenEveryBackendItLists()
+    {
+        Assert.True(Backends.Offers(Backends.Supported, (int)DeviceReading.Cpu));
+        Assert.Equal(OperatingSystem.IsMacOS(), Backends.Offers(Backends.Supported, (int)DeviceReading.Metal));
     }
 
     [Theory]
@@ -36,6 +52,15 @@ public sealed class DeviceReadingTests
         Assert.DoesNotContain("dispatches", cpu.ToString());
     }
 
+    [Theory]
+    [InlineData(2u, "HIP runtime unavailable", "no gfx1030 device")]
+    [InlineData(5u, "CUDA runtime unavailable", "no supported NVIDIA device")]
+    public void NamesTheBackendThatWasAskedFor(uint requested, string runtime, string target)
+    {
+        Assert.Equal(runtime, new DeviceReading { Backend = 1, Requested = requested, Fallback = 2 }.Reason);
+        Assert.Equal(target, new DeviceReading { Backend = 1, Requested = requested, Fallback = 3 }.Reason);
+    }
+
     [Fact]
     public void AutoIsTheServerDefault()
     {
@@ -44,6 +69,7 @@ public sealed class DeviceReadingTests
         Assert.Equal(DeviceReading.Cpu, ComputeOptions.ServerBackend("cpu"));
         Assert.Equal(DeviceReading.Hip, ComputeOptions.ServerBackend("HIP"));
         Assert.Equal(DeviceReading.Metal, ComputeOptions.ServerBackend(" Metal "));
+        Assert.Equal(DeviceReading.Cuda, ComputeOptions.ServerBackend("cuda"));
         Assert.Equal(DeviceReading.Cpu, new ComputeOptions(DeviceReading.Cpu, 2, 0, 25).Requested);
     }
 

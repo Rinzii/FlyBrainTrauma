@@ -41,6 +41,50 @@ public sealed class RegionalRosterTests
         Assert.Equal(identity, roster.Identify("server", campaign, first));
     }
 
+    [Fact]
+    public void BrainsFollowTheSaveToAnotherServer()
+    {
+        const string key = "station-88/saved-resident-12";
+        var roster = new BrainRoster();
+        var campaign = new object();
+        var actor = new object();
+        var save = XElement.Parse("<session><bots><Character name='Ana'/></bots></session>");
+        roster.Campaign(campaign, save, [(actor, "Ana", false)], false);
+        Assert.Null(save.Attribute("flybrainserver"));
+
+        var identity = roster.Identify("first port", campaign, actor);
+        var resident = roster.Regional("first port", campaign, key);
+        roster.Campaign(campaign, save, [(actor, "Ana", false)], false);
+
+        var moved = new BrainRoster();
+        var restored = new object();
+        var returned = new object();
+        moved.Campaign(restored, save, [(returned, "Ana", false)], true);
+        Assert.Equal(identity, moved.Identify("second port", restored, returned));
+        Assert.Equal(resident, moved.Regional("second port", restored, key));
+        Assert.NotEqual(identity.Server, moved.Identify("second port", new object(), returned).Server);
+
+        var again = new XElement(save);
+        moved.Campaign(restored, again, [(returned, "Ana", false)], false);
+        Assert.Equal((string?)save.Attribute("flybrainserver"), (string?)again.Attribute("flybrainserver"));
+
+        save.SetAttributeValue("flybrainserver", "broken");
+        Assert.Throws<InvalidDataException>(() => new BrainRoster().Campaign(new object(), save, [(new object(), "Ana", false)], true));
+    }
+
+    [Theory]
+    [InlineData("<Character name='Ana'/>")]
+    [InlineData("<Character name='Ana' originalname=''/>")]
+    [InlineData("<Character name='Captain Ana' originalname='Ana'/>")]
+    public void AFlyIsMatchedByTheNameItWasBornWith(string record)
+    {
+        var save = XElement.Parse($"<session><bots>{record}</bots></session>");
+        var roster = new BrainRoster();
+        var campaign = new object();
+        roster.Campaign(campaign, save, [(new object(), "Ana", false)], true);
+        Assert.False(roster.Blocked(campaign));
+    }
+
     [Theory]
     [InlineData("flybrainid")]
     [InlineData("flybraincampaign")]

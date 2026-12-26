@@ -29,7 +29,8 @@ namespace fbt::gpu
     struct Resident
     {
         Allocation storage;
-        Counters counts{};
+        std::uint32_t active = 0;
+        std::uint32_t list   = 0;
     };
 
     struct Slice
@@ -54,14 +55,6 @@ namespace fbt::gpu
         virtual Buffer exchange(std::size_t bytes) { return {allocate(bytes, true), allocate(bytes, false)}; }
     };
 
-    struct Grid
-    {
-        std::uint32_t steps;
-        std::uint32_t groups;
-    };
-
-    Grid dispatch_grid(const Buffer &inputs, const Circuit &layout, std::uint32_t brains, std::uint32_t lanes);
-
     class Batch
     {
     public:
@@ -80,7 +73,7 @@ namespace fbt::gpu
         Circuit m_layout{};
         Allocation m_connectome;
         std::vector<std::uint32_t> m_readout;
-        std::vector<std::uint64_t> m_image;
+        std::uint32_t m_pieces = 0;
         Buffer m_inputs;
         Buffer m_outputs;
         std::size_t m_capacity = 0;
@@ -89,7 +82,12 @@ namespace fbt::gpu
     constexpr bool supported_width(std::uint32_t width) { return width == 128 || width == 256 || width == 512 || width == 1024; }
 
     std::unique_ptr<Transport> open_hip(fbt_device &device, std::atomic<const char *> &stage);
+    std::unique_ptr<Transport> open_cuda(fbt_device &device, std::atomic<const char *> &stage);
     std::unique_ptr<Transport> open_metal(fbt_device &device);
+    bool hip_available();
+    bool cuda_available();
+    bool metal_available();
+    std::uint32_t supported_backends() noexcept;
     std::unique_ptr<Batch> open(
         const Graph &graph, const BrainWiring &wiring, fbt_device &device, std::uint32_t width, std::atomic<const char *> &stage, bool required = false);
 }

@@ -11,7 +11,7 @@ public readonly record struct AbiReport(bool Passed, string Message);
 public static partial class AbiCheck
 {
     public const string LibraryName = "fbt";
-    public const uint ExpectedAbiVersion = 2;
+    public const uint ExpectedAbiVersion = 1;
     public const uint ExpectedMemoryVersion = 1;
 
     internal delegate uint LayoutQuery(RecordType type, out uint size, out uint alignment);
@@ -42,6 +42,8 @@ public static partial class AbiCheck
                     return new AbiReport(false, $"{type} is {nativeSize} bytes aligned to {nativeAlignment} in libfbt and {size} aligned to {alignment} here");
                 }
             }
+
+            _ = CcMath.Exp(0f);
 
             return new AbiReport(true, $"libfbt ABI {version} memory v{memory} build {buildId():x16}");
         }

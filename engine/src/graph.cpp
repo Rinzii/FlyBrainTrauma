@@ -655,6 +655,22 @@ namespace fbt
         return graph;
     }
 
+    void settle_signs(Graph &graph)
+    {
+        for (std::uint32_t i = 0; i < graph.neuron_count; ++i)
+        {
+            const auto region = graph.class_name(i);
+            if (region == "ALLN")
+            {
+                graph.sign[i] = -1;
+            }
+            else if (region == "CX" && graph.nt_name(i) == "unclear")
+            {
+                graph.sign[i] = 0;
+            }
+        }
+    }
+
     std::string path_utf8(const std::filesystem::path &path)
     {
         const auto utf8 = path.u8string();
@@ -687,7 +703,13 @@ namespace fbt
         {
             return std::unexpected(bytes.error());
         }
-        
-        return deserialize_graph(*bytes);
+
+        auto graph = deserialize_graph(*bytes);
+        if (graph)
+        {
+            settle_signs(*graph);
+        }
+
+        return graph;
     }
 }

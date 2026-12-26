@@ -9,16 +9,6 @@ public sealed class CrewDriveTests
     private static Command Ready => new() { BrainId = 2, Approach = -0.5f, ActHz = 65f, UpdateIndex = 100 };
 
     [Fact]
-    public void WaitsForAChoiceFromTheCurrentScene()
-    {
-        Assert.Equal(-1, CrewDrive.Choose(Ready, 94, 101));
-        Assert.Equal(0, CrewDrive.Choose(Ready, 95, 101));
-        Assert.Equal(0, CrewDrive.Choose(Ready, 102, 102));
-        Assert.Equal(0, CrewDrive.Choose(Ready with { Approach = -0.04f }, 90, 101));
-        Assert.Equal(1, CrewDrive.Choose(Ready with { Approach = 0.25f }, 90, 101));
-    }
-
-    [Fact]
     public void ContactMustBeCurrentAndSustained()
     {
         Assert.False(CrewDrive.Act(Ready, 101, 101, false));
@@ -26,6 +16,21 @@ public sealed class CrewDriveTests
         Assert.False(CrewDrive.Act(Ready with { ActHz = 20f }, 100, 101, false));
         Assert.True(CrewDrive.Act(Ready with { ActHz = 15f }, 100, 101, true));
         Assert.False(CrewDrive.Act(Ready with { ActHz = 10f }, 100, 101, true));
+    }
+
+    [Fact]
+    public void SteadyDamageHurtsInPulses()
+    {
+        ulong until = 0;
+        int pulses = 0;
+        for (ulong update = 100; update < 220; ++update)
+        {
+            pulses += CrewDrive.Hurts(true, update, ref until) ? 1 : 0;
+        }
+
+        Assert.Equal(4, pulses);
+        Assert.False(CrewDrive.Hurts(false, 400, ref until));
+        Assert.True(CrewDrive.Hurts(true, 401, ref until));
     }
 
     [Fact]
@@ -69,19 +74,19 @@ public sealed class CrewDriveTests
     }
 
     [Fact]
-    public void ARepairNeedsAnImpulseAndOnlyContinuesWhileResponsiveOrMakingProgress()
+    public void WorkNeedsAnImpulseAndStopsWhenTheBrainStaysQuiet()
     {
         ulong until = 0;
         var quiet = Ready with { ActHz = 0f };
-        Assert.False(CrewDrive.Sustain(quiet, 80, 101, false, true, ref until));
-        Assert.True(CrewDrive.Sustain(Ready, 80, 101, false, false, ref until));
-        Assert.True(CrewDrive.Sustain(quiet with { UpdateIndex = 188 }, 80, 189, true, false, ref until));
-        Assert.False(CrewDrive.Sustain(quiet with { UpdateIndex = 189 }, 80, 190, true, false, ref until));
-        Assert.True(CrewDrive.Sustain(quiet with { UpdateIndex = 189 }, 80, 190, true, true, ref until));
-        Assert.False(CrewDrive.Sustain(quiet with { UpdateIndex = 189, Thrust = 1f }, 80, 190, true, true, ref until));
+        Assert.False(CrewDrive.Sustain(quiet, 80, 101, false, ref until));
+        Assert.True(CrewDrive.Sustain(Ready, 80, 101, false, ref until));
+        Assert.False(CrewDrive.Sustain(quiet with { UpdateIndex = 150 }, 80, 151, false, ref until));
+        Assert.True(CrewDrive.Sustain(quiet with { UpdateIndex = 278 }, 80, 279, true, ref until));
+        Assert.False(CrewDrive.Sustain(quiet with { UpdateIndex = 279 }, 80, 280, true, ref until));
+        Assert.False(CrewDrive.Sustain(quiet with { UpdateIndex = 189, Thrust = 1f }, 80, 190, true, ref until));
         Assert.Equal(0ul, until);
-        Assert.False(CrewDrive.Sustain(quiet with { UpdateIndex = 189 }, 80, 210, true, true, ref until));
-        Assert.False(CrewDrive.Sustain(Ready, 101, 101, true, true, ref until));
+        Assert.False(CrewDrive.Sustain(quiet with { UpdateIndex = 189 }, 80, 210, true, ref until));
+        Assert.False(CrewDrive.Sustain(Ready, 101, 101, true, ref until));
     }
 
     [Theory]
@@ -99,7 +104,7 @@ public sealed class CrewDriveTests
         {
             bool offered = CrewDrive.OfferContact((ulong)tick, acting);
             drive = Run(engine, new CrewStimulus(0f, 0f, offered, new Experience(4, 4)), 1);
-            acting = CrewDrive.Sustain(drive, 0, engine.UpdateIndex, acting, acting && tick > 60, ref until);
+            acting = CrewDrive.Sustain(drive, 0, engine.UpdateIndex, acting, ref until);
             Assert.Equal(0u, drive.GiantFiberSpikes);
             if (tick > 30)
             {
@@ -116,37 +121,46 @@ public sealed class CrewDriveTests
 
         foreach (var command in blocked)
         {
-            Assert.Equal(0, CrewDrive.Choose(command, 70, 101));
             Assert.False(CrewDrive.Act(command, 70, 101, true));
         }
     }
 
     [Theory]
     [Trait("Data", "Graph")]
-    [InlineData(1, -1)]
-    [InlineData(-1, 1)]
-    public void WorkResumesAfterEscapeAndStopsAfterContact(int threat, int target)
+    [InlineData(1)]
+    [InlineData(-1)]
+    public void WorkResumesAfterEscapeAndStopsAfterContact(int threat)
     {
         using var engine = Load(401);
         var walk = new Walk();
         var looming = new Stimulus(3, 2f, 3f, 40f, 150f, threat * 30f, 1f);
-        var cue = new CrewStimulus(target < 0 ? 1f : 0f, target > 0 ? 1f : 0f, false);
+        var offer = new Option(9, 1f, OnLeft: threat > 0);
+        var cue = new CrewStimulus(offer.OnLeft ? 1f : 0f, offer.OnLeft ? 0f : 1f, false);
         var approach = Run(engine, cue, 18);
-        Assert.Equal(target, CrewDrive.Choose(approach, 0, engine.UpdateIndex));
+        Assert.Equal(threat > 0 ? -1 : 1, MathF.Sign(approach.Approach));
 
+        var mind = new Deliberation();
+        mind.Refresh([offer], 0, false, engine.UpdateIndex);
         var escape = Run(engine, cue, 60, looming);
         Assert.Equal(-threat, MathF.Sign(walk.Step(escape, engine.UpdateIndex)));
         walk.StepCrew(escape, engine.UpdateIndex, out float movement);
         Assert.Equal(-threat, MathF.Sign(movement));
-        Assert.Equal(0, CrewDrive.Choose(escape, 0, engine.UpdateIndex));
+        Assert.Equal(0ul, mind.Observe(escape, engine.UpdateIndex));
 
         var returned = Run(engine, cue, 135);
         Assert.Equal(0f, walk.Step(returned, engine.UpdateIndex));
-        Assert.Equal(target, CrewDrive.Choose(returned, 78, engine.UpdateIndex));
+        Assert.Equal(threat > 0 ? -1 : 1, MathF.Sign(returned.Approach));
 
         ulong contact = engine.UpdateIndex;
-        var action = Run(engine, new CrewStimulus(0f, 0f, true), 120);
-        Assert.True(CrewDrive.Act(action, contact, engine.UpdateIndex, false));
+        ulong until = 0;
+        bool acting = false;
+        for (int tick = 0; tick < 120; ++tick)
+        {
+            var action = Run(engine, new CrewStimulus(0f, 0f, true), 1);
+            acting = CrewDrive.Sustain(action, contact, engine.UpdateIndex, acting, ref until);
+        }
+
+        Assert.True(acting);
 
         var idle = Run(engine, default, 45);
         Assert.False(CrewDrive.Act(idle, contact, engine.UpdateIndex, true));
@@ -162,8 +176,8 @@ public sealed class CrewDriveTests
         using var second = Load(402);
         var left = Run(first, new CrewStimulus(1f, 0.4f, false), 30);
         var right = Run(second, new CrewStimulus(0.4f, 1f, false), 30);
-        Assert.Equal(-1, CrewDrive.Choose(left, 0, first.UpdateIndex));
-        Assert.Equal(1, CrewDrive.Choose(right, 0, second.UpdateIndex));
+        Assert.True(left.Approach < 0f);
+        Assert.True(right.Approach > 0f);
 
         first.Mute(true);
         var contact = new CrewStimulus(0f, 0f, true);

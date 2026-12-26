@@ -23,6 +23,12 @@ namespace fbt::test
 
     inline const Graph &data_graph() { return *data_graph_slot(); }
 
+    inline const Graph &raw_graph()
+    {
+        static const Graph graph = *deserialize_graph(*read_file(data_graph_path()));
+        return graph;
+    }
+
     class DataGraphEnvironment : public testing::Environment
     {
     public:

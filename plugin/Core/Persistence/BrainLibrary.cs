@@ -70,7 +70,7 @@ public sealed partial class BrainLibrary(string root, Action<string> log) : IDis
             MemoryReading memory = slot.Memory;
             string activity = Loading ? "load pending" : Volatile.Read(ref saves) > 0 ? "save pending" : Volatile.Read(ref status);
 
-            return FormattableString.Invariant($"{name} {Identity.Character:N}, {MemoryKey.Current}, seed {Identity.Seed}, step {memory.Step}, {memory.Eligible} KCs, {memory.Modified} modified edges, {memory.Pairings} paired slices, labile {memory.Labile:F3}, consolidated {memory.Stable:F3}, fatigue {memory.Fatigue:F3}, {activity}");
+            return FormattableString.Invariant($"{name} {Identity.Character:N}, memory format {AbiCheck.ExpectedMemoryVersion}, seed {Identity.Seed}, step {memory.Step}, {memory.Eligible} KCs, {memory.Modified} modified edges, {memory.Pairings} paired slices, labile {memory.Labile:F3}, consolidated {memory.Stable:F3}, fatigue {memory.Fatigue:F3}, {activity}");
         }
 
         public void Save(bool export = false, bool automatic = false, bool checkpoint = false)
@@ -584,7 +584,7 @@ public sealed partial class BrainLibrary(string root, Action<string> log) : IDis
             }
         }
 
-        tail.GetAwaiter().GetResult();
+        Task.WaitAny(tail);
         Poll();
     }
 }

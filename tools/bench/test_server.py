@@ -88,6 +88,10 @@ class ServerTests(unittest.TestCase):
         self.assertFalse(self.report["round_ended"])
         self.assertEqual(self.spawn.call_args.kwargs["env"]["FBT_BACKEND"], "metal")
 
+    def test_zero_keeps_flies_off_the_crew(self):
+        self.trial(mode="zero")
+        self.assertIn("fbt auto off", self.commands[0][1])
+
     def test_vanilla_uses_natural_round_end(self):
         self.trial(events=(START, ENDING, ENDED), mode="vanilla", samples=None)
         self.assertNotIn("fbt", self.commands[0][1])

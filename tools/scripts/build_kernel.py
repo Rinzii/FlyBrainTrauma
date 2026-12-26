@@ -2,6 +2,8 @@ import pathlib
 import subprocess
 import sys
 
+STAGES = ("open", "advance", "deliver", "settle")
+
 
 def hip(compiler, source, output):
     image = output.with_suffix(".hsaco")
@@ -13,7 +15,20 @@ def hip(compiler, source, output):
     if code[:6] != b"\x7fELF\x02\x01" or code[16:20] != b"\x03\x00\xe0\x00" or b"gfx1030" not in code:
         raise ValueError("Expected a linked gfx1030 AMDGPU code object")
 
-    return code, (128, 256, 512, 1024)
+    return code, [f"fbt_{stage}_{width}" for stage in STAGES for width in (128, 256, 512, 1024)]
+
+
+def cuda(compiler, source, output):
+    image = output.with_suffix(".ptx")
+    subprocess.run([compiler, "--no-default-config", "-x", "cuda", "--offload-device-only", "--offload-arch=sm_60",
+                    "--cuda-feature=+ptx60", "-nogpuinc", "-nogpulib", "-ffp-contract=off", "-fno-fast-math",
+                    "-ffreestanding", "-std=c++20", "-O3", "-S", source, "-o", image], check=True)
+    code = image.read_bytes()
+
+    if b".version 6.0" not in code or b".target sm_60" not in code:
+        raise ValueError("Expected PTX 6.0 for sm_60")
+
+    return code + b"\0", [f"fbt_{stage}" for stage in STAGES]
 
 
 def metal(compiler, source, output):
@@ -27,22 +42,17 @@ def metal(compiler, source, output):
     if not code.startswith(b"MTLB"):
         raise ValueError("Expected a Metal library")
 
-    return code, (128, 256, 512, 1024)
+    return code, [f"fbt_{stage}" for stage in STAGES]
 
 
 def build(compiler, source, output):
     output = pathlib.Path(output)
-    compile_kernel = {".hip": hip, ".metal": metal}[pathlib.Path(source).suffix]
-    code, widths = compile_kernel(compiler, source, output)
+    compile_kernel = {".hip": hip, ".cuda": cuda, ".metal": metal}[pathlib.Path(source).suffix]
+    code, kernels = compile_kernel(compiler, source, output)
 
-    if b"fbt_integrate" not in code:
-        raise ValueError("Missing the cell integration kernel")
-
-    for width in widths:
-        for stage in ("sparse", "start", "step"):
-            if f"fbt_{stage}_{width}".encode() not in code:
-                raise ValueError(f"Missing {width}-thread {stage} kernel")
-
+    for kernel in kernels:
+        if kernel.encode() not in code:
+            raise ValueError(f"Missing kernel {kernel}")
 
     with output.open("w", encoding="ascii", newline="\n") as header:
         header.write("alignas(4096) static constexpr unsigned char fbt_kernel[] = {\n")

@@ -19,6 +19,8 @@ public static class Perception
         return range > 0f && distanceSquared <= range * range;
     }
 
+    public static float Muffling(float lowPass) => 0.3f * (1f - Math.Clamp(lowPass, 0f, 1f));
+
     public static float Clarity(float garble, float impairment, float noise, bool water)
     {
         float loss = garble / (water ? 0.55f : 1f) + impairment + noise;

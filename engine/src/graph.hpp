@@ -54,6 +54,7 @@ namespace fbt
     std::expected<Graph, std::string> parse_flyb(std::span<const std::byte> bytes);
     std::vector<std::byte> serialize_graph(const Graph &graph);
     std::expected<Graph, std::string> deserialize_graph(std::span<const std::byte> file);
+    void settle_signs(Graph &graph);
     std::string path_utf8(const std::filesystem::path &path);
     std::expected<std::vector<std::byte>, std::string> read_file(const std::filesystem::path &path);
     std::expected<Graph, std::string> load_graph_file(const std::filesystem::path &path);

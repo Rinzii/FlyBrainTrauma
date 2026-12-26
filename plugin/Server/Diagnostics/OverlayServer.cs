@@ -14,11 +14,9 @@ public sealed partial class FlyBrainTraumaPlugin
     private const int UpdatesPerWatch   = 300;
     private const string NeedsClient    = "Run fbt debug hud on a client with FlyBrainTrauma enabled.";
 
-    private readonly Dictionary<Client, (int Until, WatchRequest Request, InspectRequest? Inspect)> watchers = new();
-    private readonly Dictionary<int, CrewPage> pages = new();
+    private readonly Dictionary<Client, (int Until, WatchRequest Request)> watchers = new();
 
     private IGameNetwork? network;
-    private ActivityMatrix? matrix;
     private int update;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -29,20 +27,18 @@ public sealed partial class FlyBrainTraumaPlugin
             static (client, _, _) => GameMain.Server?.SendConsoleMessage(NeedsClient, client));
         network = PluginServiceProvider.GetService<IGameNetwork>();
         network.RegisterNetworkHeaders<OverlayHeader>();
+        network.RegisterHandler<OverlayHeader, VersionMessage>(OverlayHeader.Version,
+            (_, client) => network?.SendToClient(client, OverlayHeader.Version, VersionMessage.Current));
         network.RegisterHandler<OverlayHeader, WatchRequest>(OverlayHeader.Watch, Watch);
-        network.RegisterHandler<OverlayHeader, InspectRequest>(OverlayHeader.Inspect, Inspect);
-    }
-
-    private void Inspect(InspectRequest request, Client client)
-    {
-        watchers[client] = (update + UpdatesPerWatch, default, request);
+        network.RegisterHandler<OverlayHeader, PayrollMessage>(OverlayHeader.Payroll,
+            (_, client) => network?.SendToClient(client, OverlayHeader.Payroll, Payroll.List));
     }
 
     private void Watch(WatchRequest request, Client client)
     {
         if (request.On)
         {
-            watchers[client] = (update + UpdatesPerWatch, request, null);
+            watchers[client] = (update + UpdatesPerWatch, request);
         }
         else
         {
@@ -66,7 +62,7 @@ public sealed partial class FlyBrainTraumaPlugin
 
     private void SendReadings()
     {
-        if (++update % UpdatesPerReading != 0 || watchers.Count == 0 && matrix == null)
+        if (++update % UpdatesPerReading != 0 || host is not { } active || watchers.Count == 0 && !active.Feed.Measuring)
         {
             return;
         }
@@ -83,31 +79,15 @@ public sealed partial class FlyBrainTraumaPlugin
             requested |= watch.Request.Matrix;
         }
 
-        var image = ReadMatrix(requested ? crew?.Watched : null);
-        if (watchers.Count == 0)
-        {
-            return;
-        }
-
-        float[]? snapshot = null;
-        float[]? legacy = null;
-        float[]? detailed = null;
-
+        var image = active.Feed.Matrix(requested);
         foreach (var (client, watch) in watchers)
         {
             try
             {
-                if (watch.Inspect is { } inspection && crew is { BrainCount: > 0 })
+                foreach (var packet in active.Feed.Population(watch.Request, (uint)update))
                 {
-                    SendPage(client, inspection, crew);
-                    continue;
+                    network?.SendToClient(client, OverlayHeader.Population, packet);
                 }
-
-                var values = snapshot ??= crew?.Read() ?? [];
-                var reading = watch.Inspect.HasValue || watch.Request.Regions ? values : watch.Request.Details
-                    ? detailed ??= ReadoutSource.Legacy(values, details: true)
-                    : legacy ??= ReadoutSource.Legacy(values);
-                network?.SendToClient(client, OverlayHeader.Reading, new ReadingMessage { Values = reading });
 
                 if (watch.Request.Matrix && image is { } frame)
                 {
@@ -120,58 +100,5 @@ public sealed partial class FlyBrainTraumaPlugin
                 console?.ThrowError("The fly brain overlay could not update a viewer", e);
             }
         }
-    }
-
-    private void SendPage(Client client, InspectRequest request, FlyCrew active)
-    {
-        int key = request.Focus ? -1 : CrewStream.Start(request.Page, active.BrainCount);
-        if (!pages.TryGetValue(key, out var page))
-        {
-            pages[key] = page = new CrewPage();
-        }
-
-        page.Capture(active, request, (uint)update);
-        for (int offset = 0; offset < page.Count; offset += CrewStream.PerPacket)
-        {
-            network?.SendToClient(client, OverlayHeader.Population, page.Packet(offset));
-        }
-    }
-
-    private MatrixMessage? ReadMatrix(CrewBrain? source)
-    {
-        if (source == null)
-        {
-            matrix?.Poll(null, 0, 0);
-            if (matrix is { Idle: true })
-            {
-                matrix = null;
-            }
-
-            return null;
-        }
-
-        matrix ??= new ActivityMatrix();
-        var frame = matrix.Poll(source.Slot, source.Epoch, crew!.Device.Backend);
-        if (frame == null || source.Bot == null)
-        {
-            return null;
-        }
-
-        return new MatrixMessage
-        {
-            Bot = source.Bot.ID,
-            Epoch = source.Epoch,
-            Start = frame.Start,
-            End = frame.End,
-            Missed = frame.Missed,
-            Backend = frame.Backend,
-            Milliseconds = frame.Milliseconds,
-            Varying = frame.Varying,
-            MeanAbsolute = frame.MeanAbsolute,
-            BodyIds = frame.BodyIds,
-            Indices = frame.Indices,
-            Rates = frame.Rates,
-            Coefficients = frame.Coefficients
-        };
     }
 }

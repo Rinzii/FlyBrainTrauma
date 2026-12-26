@@ -66,12 +66,31 @@ public sealed class BrainEngineTests : IDisposable
     [Theory]
     [InlineData(1f, 0f, -1)]
     [InlineData(0f, 1f, 1)]
+    [InlineData(1f, 0.4f, -1)]
+    [InlineData(0.4f, 1f, 1)]
     public void TracksAnotherTargetWhileActing(float left, float right, int side)
     {
         Command mixed = Present(new CrewStimulus(left, right, true));
         Assert.Equal(side, MathF.Sign(mixed.Approach));
         Assert.True(mixed.ActHz > 20f);
         Assert.Equal(0f, mixed.Thrust);
+    }
+
+    [Fact]
+    public void SteadyPainDoesNotFreezeAWayOut()
+    {
+        const uint burn = 61;
+        const uint exit = 0x51;
+        ulong until = 0;
+        float pull = 0f;
+        for (int update = 0; update < 120; ++update)
+        {
+            var experience = CrewDrive.Hurts(true, engine.UpdateIndex, ref until) ? new Experience(burn, burn, 0, 3) : new Experience(exit, exit, 0, 0);
+            Command command = Watch(null, 1, new CrewStimulus(0f, 0.9f, false, experience));
+            pull += update < 60 ? 0f : command.Approach;
+        }
+
+        Assert.True(pull > 2f);
     }
 
     [Theory]
@@ -174,6 +193,25 @@ public sealed class BrainEngineTests : IDisposable
         engine.StartBrain(seed: 12);
 
         Assert.Equal(0f, new Walk().Step(Watch(null, 10), engine.UpdateIndex));
+    }
+
+    [Fact]
+    public void RousingOneBrainLeavesTheOthersAlone()
+    {
+        using var batch = BrainBatch.Load(Environment.GetEnvironmentVariable("FBT_GRAPH")!);
+        using var stalled = batch.StartBrain(seed: 11);
+        using var busy = batch.StartBrain(seed: 12);
+        stalled.Rouse();
+        for (int update = 0; update < 30; update++)
+        {
+            stalled.Observe(null, new CrewStimulus(0.6f, 0f, false));
+            busy.Observe(null, new CrewStimulus(0.6f, 0f, false));
+            batch.Submit(round: 7);
+        }
+
+        WaitForBatch(batch, stalled);
+        Assert.Equal(1u, stalled.Discharges);
+        Assert.Equal(0u, busy.Discharges);
     }
 
     [Fact]
@@ -289,7 +327,7 @@ public sealed class BrainEngineTests : IDisposable
         Assert.Null(first.Latest);
         Assert.NotEqual(first.Id, replacement.Latest!.Value.BrainId);
         Assert.Equal(1ul, replacement.Latest.Value.Sequence);
-        Assert.Equal(34ul, replacement.Latest.Value.NeuralStep);
+        Assert.Equal(36ul, replacement.Latest.Value.NeuralStep);
         Assert.Equal(3ul, second.Latest!.Value.Sequence);
         Assert.Equal(100ul, second.Latest.Value.NeuralStep);
         batch.Poll();
@@ -351,7 +389,7 @@ public sealed class BrainEngineTests : IDisposable
         WaitForBatch(batch, second);
         Command cleared = first.Latest!.Value;
         Assert.Equal(1ul, cleared.Sequence);
-        Assert.Equal(34ul, cleared.NeuralStep);
+        Assert.Equal(36ul, cleared.NeuralStep);
         Assert.Equal(0u, cleared.SliceSpikes);
         Assert.Equal(2u, cleared.Flags);
         Assert.Equal(3ul, second.Latest!.Value.Sequence);
@@ -373,7 +411,7 @@ public sealed class BrainEngineTests : IDisposable
         Assert.Equal(3u, second.Latest.Value.Flags);
         Assert.Equal(0u, first.Latest.Value.SliceSpikes);
         Assert.Equal(0u, second.Latest.Value.SliceSpikes);
-        Assert.Equal(133ul, batch.Statistics().StepsCompleted);
+        Assert.Equal(132ul, batch.Statistics().StepsCompleted);
     }
 
     [Fact]

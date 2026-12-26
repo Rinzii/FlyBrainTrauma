@@ -3,14 +3,20 @@
 #include "rng.hpp"
 #include "workload.hpp"
 
+#include <ccmath/math/basic/fabs.hpp>
+#include <ccmath/math/basic/max.hpp>
+#include <ccmath/math/basic/min.hpp>
+#include <ccmath/math/compare/isfinite.hpp>
+#include <ccmath/math/compare/isnan.hpp>
+
 #include <algorithm>
 #include <charconv>
 #include <chrono>
-#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <numeric>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -43,6 +49,17 @@ static void check(fbt_status status, std::string_view operation)
     if (status != FBT_OK)
     {
         throw std::runtime_error(std::string(operation) + " failed with status " + std::to_string(status));
+    }
+}
+
+static std::string backend_name(std::uint32_t backend)
+{
+    switch (backend)
+    {
+        case FBT_BACKEND_HIP: return "HIP";
+        case FBT_BACKEND_METAL: return "Metal";
+        case FBT_BACKEND_CUDA: return "CUDA";
+        default: return "CPU";
     }
 }
 
@@ -151,7 +168,7 @@ struct Trial
         slices = 0;
         for (auto &frame: frames)
         {
-            frame.count = frame.count == recorded ? crew : std::min(frame.count, crew);
+            frame.count = frame.count == recorded ? crew : ccm::min(frame.count, crew);
             slices += frame.count;
 
             const auto inputs   = std::move(frame.observations);
@@ -272,7 +289,7 @@ struct ActivityWindow
     void start(fbt_engine *engine, std::size_t frames)
     {
         require(frames >= 2, "correlation requires two or more frames");
-        samples = static_cast<std::uint32_t>(std::min<std::size_t>(frames, 256));
+        samples = static_cast<std::uint32_t>(ccm::min<std::size_t>(frames, 256));
         counts.resize(channels);
         rows.resize(channels * samples);
         ids.resize(channels);
@@ -321,14 +338,14 @@ struct ActivityWindow
         std::size_t pairs = 0;
         for (std::size_t i = 0; i < observed.size(); ++i)
         {
-            if (std::isnan(expected[i]))
+            if (ccm::isnan(expected[i]))
             {
-                require(std::isnan(observed[i]), "constant channel must be undefined");
+                require(ccm::isnan(observed[i]), "constant channel must be undefined");
                 continue;
             }
 
-            require(std::isfinite(observed[i]), "invalid correlation");
-            error = std::max(error, std::abs(expected[i] - observed[i]));
+            require(ccm::isfinite(observed[i]), "invalid correlation");
+            error = ccm::max(error, ccm::abs(expected[i] - observed[i]));
             ++pairs;
         }
 
@@ -337,6 +354,32 @@ struct ActivityWindow
                   << " spike_counts=exact\n";
     }
 };
+
+static double worker_cpu_ms()
+{
+#if defined(_WIN32)
+    const auto spent = [](auto query, HANDLE handle)
+    {
+        FILETIME created{}, exited{}, kernel{}, user{};
+        query(handle, &created, &exited, &kernel, &user);
+        const auto ticks = [](FILETIME time) { return ULARGE_INTEGER{{time.dwLowDateTime, time.dwHighDateTime}}.QuadPart; };
+
+        return static_cast<double>(ticks(kernel) + ticks(user)) / 10'000.0;
+    };
+
+    return spent(GetProcessTimes, GetCurrentProcess()) - spent(GetThreadTimes, GetCurrentThread());
+#else
+    const auto spent = [](clockid_t clock)
+    {
+        timespec time{};
+        clock_gettime(clock, &time);
+
+        return static_cast<double>(time.tv_sec) * 1'000.0 + static_cast<double>(time.tv_nsec) / 1'000'000.0;
+    };
+
+    return spent(CLOCK_PROCESS_CPUTIME_ID) - spent(CLOCK_THREAD_CPUTIME_ID);
+#endif
+}
 
 struct FrameTimes
 {
@@ -362,7 +405,8 @@ struct FrameTimes
     {
         std::ranges::sort(latency);
         const auto count = static_cast<double>(latency.size());
-        std::cout << " p95_ms=" << latency[(latency.size() * 95 - 1) / 100] << " p99_ms=" << latency[(latency.size() * 99 - 1) / 100]
+        std::cout << " mean_latency_ms=" << std::accumulate(latency.begin(), latency.end(), 0.0) / count
+                  << " p95_ms=" << latency[(latency.size() * 95 - 1) / 100] << " p99_ms=" << latency[(latency.size() * 99 - 1) / 100]
                   << " max_ms=" << latency.back() << " over_60hz=" << late << " mean_gpu_ms=" << kernel_ms / count << " mean_sync_ms=" << sync_ms / count
                   << " mean_copy_ms=" << transfer_ms / count << " mean_worker_ms=" << worker_ms / count;
     }
@@ -397,15 +441,14 @@ struct Run
         require(info.requested == backend, "backend request changed");
         if (backend == FBT_BACKEND_AUTO)
         {
-            require(((info.backend == FBT_BACKEND_HIP || info.backend == FBT_BACKEND_METAL) && info.fallback == FBT_DEVICE_READY) ||
+            require((info.backend != FBT_BACKEND_SCALAR && info.backend != FBT_BACKEND_AUTO && info.fallback == FBT_DEVICE_READY) ||
                         (info.backend == FBT_BACKEND_SCALAR &&
                             ((info.fallback >= FBT_DEVICE_NOT_BUILT && info.fallback <= FBT_DEVICE_MEMORY) || info.fallback == FBT_DEVICE_HEADROOM)),
                 "automatic backend selection failed");
         }
         else if (info.backend != backend || info.fallback != FBT_DEVICE_READY)
         {
-            const std::string required = backend == FBT_BACKEND_HIP ? "HIP" : backend == FBT_BACKEND_METAL ? "Metal" : "CPU";
-            throw std::runtime_error(required + " required, got " + info.name + " fallback=" + std::to_string(info.fallback));
+            throw std::runtime_error(backend_name(backend) + " required, got " + info.name + " fallback=" + std::to_string(info.fallback));
         }
 
         return info;
@@ -497,14 +540,22 @@ struct Run
         }
     }
 
-    void run(const Trial &trial, std::span<Reading> reference, bool compare)
+    void run(const Trial &trial, std::span<Reading> reference, bool compare, bool paced)
     {
         std::vector<Reading> current(trial.seeds.size());
         FrameTimes times;
         times.latency.reserve(trial.frames.size());
-        auto start = Clock::now();
+        const auto cpu_before = worker_cpu_ms();
+        auto start            = Clock::now();
+        auto due              = start;
         for (const auto &frame: trial.frames)
         {
+            if (paced)
+            {
+                due += std::chrono::nanoseconds(std::chrono::seconds(1)) / fbt::workload::fps;
+                std::this_thread::sleep_until(due);
+            }
+
             auto before = Clock::now();
             bind(std::span(trial.seeds).first(frame.count));
             auto outputs = std::span(current).first(frame.count);
@@ -526,7 +577,8 @@ struct Run
             reference = reference.subspan(frame.count);
         }
 
-        const double wall = std::chrono::duration<double>(Clock::now() - start).count();
+        const double wall   = std::chrono::duration<double>(Clock::now() - start).count();
+        const double cpu_ms = worker_cpu_ms() - cpu_before;
         fbt_stats stats{};
         check(fbt_stats_read(engine, &stats), "stats read");
         require(stats.frames_submitted == trial.frames.size() && stats.steps_owed == trial.ticks && stats.steps_completed == trial.ticks &&
@@ -540,7 +592,8 @@ struct Run
         std::cout << (compare ? "candidate" : "reference") << " backend=" << info.backend << " fallback=" << info.fallback << " device=" << info.name
                   << " threads=" << info.threads << " spikes=" << spikes << " pairings=" << pairings << " seconds=" << wall
                   << " rtf=" << static_cast<double>(trial.ticks) / (fbt::model::steps_per_second * wall)
-                  << " mean_ms=" << wall * 1000.0 / static_cast<double>(trial.frames.size());
+                  << " mean_ms=" << wall * 1000.0 / static_cast<double>(trial.frames.size())
+                  << " mean_cpu_ms=" << cpu_ms / static_cast<double>(trial.frames.size());
         times.report();
         std::cout << " dispatches=" << info.dispatches << " allocated_bytes=" << info.allocated_bytes << " free_bytes=" << info.free_bytes
                   << " total_bytes=" << info.total_bytes << " last_kernel_ms=" << info.kernel_ms << " last_upload_ms=" << info.upload_ms
@@ -556,7 +609,7 @@ static void lifecycle(const Trial &trial, const fbt::Graph &graph, const fbt::Br
         auto brain = fbt::Checkpoint::restore(graph, wiring, trial.seeds[i], std::as_bytes(std::span(bytes)));
         require(brain != nullptr, "invalid state snapshot");
 
-        return fbt::Checkpoint::canonical(*brain);
+        return fbt::Checkpoint::capture(*brain);
     };
 
     auto verify = [&]
@@ -640,7 +693,7 @@ static void lifecycle(const Trial &trial, const fbt::Graph &graph, const fbt::Br
 
     auto saved = save(candidate.engine, 1);
     check(fbt_brain_reset(candidate.engine, 1), "single reset");
-    require(canonical(candidate.engine, 0) == fbt::Checkpoint::canonical(fbt::Brain(graph, trial.seeds[0], wiring)), "single reset mismatch");
+    require(canonical(candidate.engine, 0) == fbt::Checkpoint::capture(fbt::Brain(graph, trial.seeds[0], wiring)), "single reset mismatch");
 
     install(candidate.engine, 1, saved);
     candidate.sequence[0] = 0;
@@ -666,7 +719,7 @@ static void lifecycle(const Trial &trial, const fbt::Graph &graph, const fbt::Br
 
     for (std::size_t i = 0; i < next.count; ++i)
     {
-        require(canonical(candidate.engine, i) == fbt::Checkpoint::canonical(fbt::Brain(graph, trial.seeds[i], wiring)), "bulk reset mismatch");
+        require(canonical(candidate.engine, i) == fbt::Checkpoint::capture(fbt::Brain(graph, trial.seeds[i], wiring)), "bulk reset mismatch");
     }
 
     ++next.header.update_index;
@@ -695,14 +748,15 @@ static std::uint32_t positive(std::string_view text)
 int main(int argc, char **argv)
 try
 {
-    constexpr std::string_view usage = "fbt_validate graph.fbg [--cpu|--hip|--metal|--auto] [--frames N] [--reserve PERCENT] [--matrix] "
-                                       "[--state-only] [--replay FILE [--scale-to N] | "
+    constexpr std::string_view usage = "fbt_validate graph.fbg [--cpu|--hip|--cuda|--metal|--auto] [--frames N] [--reserve PERCENT] [--matrix] "
+                                       "[--state-only] [--paced] [--replay FILE [--scale-to N] | "
                                        "--brains N --mode mixed|stress|idle|seek --learning]";
     require(argc >= 2, usage);
     std::uint32_t backend = 0;
     std::uint32_t reserve = 0;
     bool matrix               = false;
     bool state_only           = false;
+    bool paced                = false;
     std::uint32_t scaled_crew = 0;
     bool learning        = false;
     std::uint32_t count  = 0;
@@ -712,7 +766,7 @@ try
     for (int i = 2; i < argc; ++i)
     {
         const std::string_view option = argv[i];
-        if (option == "--cpu" || option == "--auto" || option == "--metal" || option == "--hip")
+        if (option == "--cpu" || option == "--auto" || option == "--metal" || option == "--hip" || option == "--cuda")
         {
             require(backend == 0, "choose one backend");
             if (option == "--cpu")
@@ -725,7 +779,7 @@ try
             }
             else
             {
-                backend = option == "--metal" ? FBT_BACKEND_METAL : FBT_BACKEND_HIP;
+                backend = option == "--metal" ? FBT_BACKEND_METAL : option == "--cuda" ? FBT_BACKEND_CUDA : FBT_BACKEND_HIP;
             }
         }
         else if (option == "--matrix")
@@ -735,6 +789,10 @@ try
         else if (option == "--state-only")
         {
             state_only = true;
+        }
+        else if (option == "--paced")
+        {
+            paced = true;
         }
         else if (option == "--learning")
         {
@@ -819,8 +877,8 @@ try
     }
 
     std::vector<Reading> reference(trial.slices);
-    cpu.run(trial, reference, false);
-    candidate.run(trial, reference, true);
+    cpu.run(trial, reference, false, paced);
+    candidate.run(trial, reference, true, paced);
     require(!learning || cpu.pairings > 0, "no memory pairings during training");
 
     if (matrix)
@@ -835,7 +893,7 @@ try
     lifecycle(trial, *graph, *wiring, cpu, candidate, state_only);
 
     const auto active = candidate.device().backend;
-    const char *label = active == FBT_BACKEND_HIP ? "HIP vs CPU" : active == FBT_BACKEND_METAL ? "Metal vs CPU" : "CPU smoke";
+    const auto label  = active == FBT_BACKEND_SCALAR ? "CPU smoke" : backend_name(active) + " vs CPU";
     std::cout << "PASS " << label << " graph=" << graph->checksum << " commands=exact memory=exact canonical=exact"
               << (state_only ? " lifecycle=not_run" : " restored=exact single_reset=exact bulk_reset=exact")
               << " lost_steps=0 validator_peak_mib=" << peak_mib() << '\n';

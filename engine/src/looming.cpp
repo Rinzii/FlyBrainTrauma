@@ -1,9 +1,9 @@
 #include "looming.hpp"
 
+#include <ccmath/ext/clamp.hpp>
 #include <ccmath/math/expo/exp.hpp>
 #include <ccmath/math/power/sqrt.hpp>
 
-#include <algorithm>
 
 namespace fbt
 {
@@ -37,7 +37,7 @@ namespace fbt
             return drive;
         }
 
-        const double clamped    = std::clamp(contrast, 0.0, 1.0);
+        const double clamped    = ccm::ext::clamp(contrast, 0.0, 1.0);
         const double speed_term = clamped * expansion_deg_per_s / (expansion_deg_per_s + expansion_half_deg_per_s);
         const double z          = (size_deg - size_mean_deg) / size_sigma_deg;
         const double size_term  = clamped * ccm::exp(-0.5 * z * z);

@@ -49,21 +49,9 @@ internal sealed class CrewViews
         saved = 0;
     }
 
-    public void Legacy(float[] values)
-    {
-        if (received != 0)
-        {
-            Forget();
-        }
-
-        views[0].Receive(values);
-        Count = Total = views[0].HasBot ? 1 : 0;
-        Watched = views[0].Bot;
-    }
-
     public bool Receive(uint frame, int first, int total, ushort watched, ReadOnlySpan<float> values)
     {
-        int rows = Math.Min(total - first, CrewStream.PerPacket);
+        int rows = Math.Min(Math.Max(total, 1) - first, CrewStream.PerPacket);
 
         if (first < 0 || first % CrewStream.PerPacket != 0 || rows <= 0 || values.Length != rows * CrewStream.Width)
         {
@@ -89,7 +77,7 @@ internal sealed class CrewViews
         {
             float bot = values[i * CrewStream.Width + (int)Readout.Bot];
 
-            if (bot < 1 || bot > ushort.MaxValue || (ushort)bot != bot)
+            if (bot > ushort.MaxValue || (ushort)bot != bot || (bot == 0) != (total == 0))
             {
                 return false;
             }
@@ -141,11 +129,12 @@ internal sealed class CrewViews
             views[slot].Receive(row, frame);
         }
 
-        int chunks = (Count + CrewStream.PerPacket - 1) / CrewStream.PerPacket;
+        int filled = Math.Max(Count, 1);
+        int chunks = (filled + CrewStream.PerPacket - 1) / CrewStream.PerPacket;
 
         if (received == (1 << chunks) - 1)
         {
-            for (int i = Count; i < CrewStream.PageSize + saved; ++i)
+            for (int i = filled; i < CrewStream.PageSize + saved; ++i)
             {
                 if (views[i].HasServer)
                 {

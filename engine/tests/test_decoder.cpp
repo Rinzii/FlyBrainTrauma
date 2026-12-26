@@ -1,8 +1,10 @@
 #include "decoder.hpp"
 
+#include <ccmath/math/expo/exp.hpp>
+#include <ccmath/math/expo/log.hpp>
+
 #include <gtest/gtest.h>
 
-#include <cmath>
 #include <cstdint>
 
 namespace
@@ -11,7 +13,7 @@ namespace
 
     std::uint32_t spikes_at(double rate_hz) { return static_cast<std::uint32_t>(rate_hz * slice_ms / 1000.0); }
 
-    double turn_alpha() { return 1.0 - std::exp(-slice_ms / fbt::Decoder::turn_tau_ms); }
+    double turn_alpha() { return 1.0 - ccm::exp(-slice_ms / fbt::Decoder::turn_tau_ms); }
 }
 
 TEST(Decoder, StartsStill)
@@ -68,14 +70,14 @@ TEST(Decoder, ThrustDecaysWithItsTimeConstant)
         decoder.update(0, 0, 0, fbt::Decoder::thrust_tau_ms / 10.0);
     }
 
-    EXPECT_NEAR(decoder.thrust(), std::exp(-1.0), 1e-6) << "one time constant of silence";
+    EXPECT_NEAR(decoder.thrust(), ccm::exp(-1.0), 1e-6) << "one time constant of silence";
 }
 
 TEST(Decoder, ThrustIsAnExplicitZeroBelowItsFloor)
 {
     fbt::Decoder decoder(1, 1);
     decoder.update(1, 0, 0, slice_ms);
-    const double floor_ms = fbt::Decoder::thrust_tau_ms * std::log(1.0 / fbt::Decoder::thrust_floor);
+    const double floor_ms = fbt::Decoder::thrust_tau_ms * ccm::log(1.0 / fbt::Decoder::thrust_floor);
     decoder.update(0, 0, 0, 0.99 * floor_ms);
     EXPECT_GT(decoder.thrust(), 0.0f) << "just above the floor";
     decoder.update(0, 0, 0, 0.02 * floor_ms);

@@ -1,0 +1,74 @@
+#pragma clang force_cuda_host_device begin
+#include "sparse_kernel.hpp"
+#pragma clang force_cuda_host_device end
+
+namespace fbt::gpu
+{
+    struct WarpGroup
+    {
+        static constexpr uint32_t everyone = 0xffffffffu;
+        static constexpr uint32_t last     = 31;
+
+        uint32_t lane;
+        uint32_t width;
+
+        __attribute__((device)) uint32_t pad(uint32_t count) const { return (count + 31) / 32 * 32; }
+        __attribute__((device)) bool any(bool value) const { return __nvvm_vote_any_sync(everyone, value); }
+        __attribute__((device)) void sync() const { __syncthreads(); }
+        __attribute__((device)) void add(int32_t &slot, int32_t amount) const { __scoped_atomic_fetch_add(&slot, amount, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE); }
+
+        __attribute__((device)) uint32_t merge(uint32_t &word, uint32_t bits) const
+        {
+            const auto before = __scoped_atomic_load_n(&word, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+
+            return (before & bits) == bits ? before : __scoped_atomic_fetch_or(&word, bits, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+        }
+
+        __attribute__((device)) uint32_t reserve(uint32_t &length, uint32_t count) const
+        {
+            const auto index = lane & last;
+            auto sum         = count;
+            for (uint32_t distance = 1; distance < 32; distance *= 2)
+            {
+                const auto other = __nvvm_shfl_sync_up_i32(everyone, static_cast<int>(sum), distance, 0);
+                sum += index >= distance ? static_cast<uint32_t>(other) : 0;
+            }
+
+            const auto total = broadcast(sum, last);
+            uint32_t place   = 0;
+            if (total != 0 && index == 0)
+            {
+                place = __scoped_atomic_fetch_add(&length, total, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+            }
+
+            return broadcast(place, 0) + sum - count;
+        }
+
+    private:
+        __attribute__((device)) static uint32_t broadcast(uint32_t value, uint32_t from)
+        {
+            return static_cast<uint32_t>(__nvvm_shfl_sync_idx_i32(everyone, static_cast<int>(value), from, last));
+        }
+    };
+
+    __attribute__((device)) inline Kernel<WarpGroup> kernel_for(const Circuit *graph, const uint8_t *input, uint8_t *output)
+    {
+        const auto brain = static_cast<uint32_t>(__nvvm_read_ptx_sreg_ctaid_y());
+        const auto width = static_cast<uint32_t>(__nvvm_read_ptx_sreg_ntid_x());
+        const auto grid  = width * static_cast<uint32_t>(__nvvm_read_ptx_sreg_nctaid_x());
+        const auto lane  = width * static_cast<uint32_t>(__nvvm_read_ptx_sreg_ctaid_x()) + static_cast<uint32_t>(__nvvm_read_ptx_sreg_tid_x());
+        const auto *job  = reinterpret_cast<const Job *>(input + brain * graph->input_stride);
+        auto *count      = reinterpret_cast<Counters *>(output + brain * graph->output_stride);
+
+        return {{lane, grid}, *graph, *job, *count};
+    }
+}
+
+#define FBT_KERNEL(NAME) \
+    extern "C" __attribute__((global, launch_bounds(1024))) void fbt_##NAME( \
+        const fbt::gpu::Circuit *graph, const uint8_t *input, uint8_t *output, uint32_t window)
+
+FBT_KERNEL(open) { fbt::gpu::kernel_for(graph, input, output).open(); }
+FBT_KERNEL(advance) { fbt::gpu::kernel_for(graph, input, output).advance(window); }
+FBT_KERNEL(deliver) { fbt::gpu::kernel_for(graph, input, output).deliver(window); }
+FBT_KERNEL(settle) { fbt::gpu::kernel_for(graph, input, output).settle(); }

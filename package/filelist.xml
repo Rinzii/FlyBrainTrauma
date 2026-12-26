@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
-<contentpackage name="FlyBrainTrauma" modversion="0.1.7.3" corepackage="false">
+<contentpackage name="FlyBrainTrauma" modversion="0.1.8" corepackage="false">
   <PluginInfo file="%ModDir%/PluginInfo.xml" />
 </contentpackage>

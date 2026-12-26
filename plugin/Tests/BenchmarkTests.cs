@@ -48,12 +48,12 @@ public sealed class BenchmarkTests(ITestOutputHelper log)
             Drain(calibration, 5);
             Assert.Contains("canceled", calibration.Status);
             Assert.Equal(chosen, Placement.Current(batch));
-            Assert.Equal(33ul, batch.Statistics().StepsCompleted);
+            Assert.Equal(32ul, batch.Statistics().StepsCompleted);
             using var after = fly.Snapshot(false);
             Assert.True(original.AsSpan().SequenceEqual(after.Capture()));
         }
 
-        foreach (string setting in new[] { "FBT_METAL_THREADS", "FBT_HIP_THREADS" })
+        foreach (string setting in new[] { "FBT_METAL_THREADS", "FBT_HIP_THREADS", "FBT_CUDA_THREADS" })
         {
             string? threads = Environment.GetEnvironmentVariable(setting);
             try

@@ -3,9 +3,13 @@
 #include "model.hpp"
 #include "population.hpp"
 
-#include <algorithm>
+#include <ccmath/math/basic/max.hpp>
+#include <ccmath/math/basic/min.hpp>
+#include <ccmath/math/expo/exp.hpp>
+#include <ccmath/math/nearest/ceil.hpp>
+#include <ccmath/math/trig/atan.hpp>
+
 #include <charconv>
-#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
@@ -41,9 +45,9 @@ namespace
 
     std::uint32_t steps_owed(std::uint64_t update)
     {
-        const auto steps = static_cast<std::uint64_t>(fbt::model::steps_per_second);
+        const auto due = [](std::uint64_t count) { return count * fbt::model::steps_per_second / updates_per_second / fbt::window_steps * fbt::window_steps; };
 
-        return static_cast<std::uint32_t>((update + 1) * steps / updates_per_second - update * steps / updates_per_second);
+        return static_cast<std::uint32_t>(due(update + 1) - due(update));
     }
 
     struct Approach
@@ -99,7 +103,7 @@ namespace
     {
         Leg leg;
         std::uniform_real_distribution<double> wobble(-approach.jitter_m, approach.jitter_m);
-        const auto updates        = static_cast<std::uint32_t>(std::ceil(path.total_ms / update_ms));
+        const auto updates = static_cast<std::uint32_t>(ccm::ceil(path.total_ms / update_ms));
         // The side away from the threat. Index 0 is left.
         const std::size_t other   = path.bearing_deg >= 0.0 ? 0 : 1;
         const char side           = path.bearing_deg >= 0.0 ? 'R' : 'L';
@@ -110,11 +114,11 @@ namespace
             const double t_ms      = u * update_ms;
             const double distance  = path.distance_m(t_ms) + (approach.jitter_m > 0.0 ? wobble(jitter) : 0.0);
             // Full angle a face-on disc of radius_m subtends at this distance.
-            const double size      = 2.0 * std::atan(approach.radius_m / distance) * 180.0 / std::numbers::pi;
+            const double size      = 2.0 * ccm::atan(approach.radius_m / distance) * 180.0 / std::numbers::pi;
             const double expansion = previous_size < 0.0 ? 0.0 : (size - previous_size) * 1000.0 / update_ms;
             previous_size          = size;
 
-            const double contrast       = approach.visibility_m > 0.0 ? approach.contrast * std::exp(-distance / approach.visibility_m) : approach.contrast;
+            const double contrast       = approach.visibility_m > 0.0 ? approach.contrast * ccm::exp(-distance / approach.visibility_m) : approach.contrast;
             const std::uint32_t steps   = steps_owed(update);
             const fbt::BrainSlice slice = brain.advance({size, expansion, path.bearing_deg, contrast}, steps);
             leg.other_side_input_spikes += brain.network().spikes(wiring.lc4[other]) + brain.network().spikes(wiring.lplc2[other]);
@@ -323,8 +327,8 @@ int main(int argc, char **argv)
     }
 
     const double travel_ms = (approach.start_m - approach.stop_m) / approach.speed_mps * 1000.0;
-    const auto closing     = [&](double t_ms) { return std::max(approach.stop_m, approach.start_m - approach.speed_mps * t_ms / 1000.0); };
-    const auto opening     = [&](double t_ms) { return std::min(approach.start_m, approach.stop_m + approach.speed_mps * t_ms / 1000.0); };
+    const auto closing     = [&](double t_ms) { return ccm::max(approach.stop_m, approach.start_m - approach.speed_mps * t_ms / 1000.0); };
+    const auto opening     = [&](double t_ms) { return ccm::min(approach.start_m, approach.stop_m + approach.speed_mps * t_ms / 1000.0); };
     const auto hovering    = [&](double) { return approach.hover_m; };
     const Path paths[]     = {
         {"right", approach.bearing_deg, travel_ms, travel_ms + approach.hold_ms, true, closing},

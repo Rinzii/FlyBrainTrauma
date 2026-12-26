@@ -1,9 +1,10 @@
 #include "decoder.hpp"
 
+#include <ccmath/ext/clamp.hpp>
+#include <ccmath/math/basic/fabs.hpp>
+#include <ccmath/math/basic/min.hpp>
 #include <ccmath/math/expo/exp.hpp>
 
-#include <algorithm>
-#include <cmath>
 
 namespace fbt
 {
@@ -13,7 +14,7 @@ namespace fbt
         {
             const double rate_hz = spikes * 1000.0 / (cells * window_ms);
 
-            return std::min(1.0, rate_hz / Decoder::turn_norm_hz);
+            return ccm::min(1.0, rate_hz / Decoder::turn_norm_hz);
         }
     }
 
@@ -48,7 +49,7 @@ namespace fbt
     void Decoder::update_crew(double left_hz, double right_hz, double mn9_hz, double window_ms, double preference)
     {
         const double alpha = 1.0 - ccm::exp(-window_ms / crew_tau_ms);
-        const double walk  = std::clamp((right_hz - left_hz) / approach_norm_hz + preference, -1.0, 1.0);
+        const double walk  = ccm::ext::clamp((right_hz - left_hz) / approach_norm_hz + preference, -1.0, 1.0);
         m_approach += alpha * (walk - m_approach);
         m_act_hz += alpha * (mn9_hz - m_act_hz);
     }
@@ -69,7 +70,7 @@ namespace fbt
 
     float Decoder::turn() const { return m_muted ? 0.0f : static_cast<float>(m_turn); }
 
-    float Decoder::approach() const { return m_muted || std::abs(m_approach) < approach_floor ? 0.0f : static_cast<float>(m_approach); }
+    float Decoder::approach() const { return m_muted || ccm::abs(m_approach) < approach_floor ? 0.0f : static_cast<float>(m_approach); }
 
     float Decoder::act_hz() const { return m_muted ? 0.0f : static_cast<float>(m_act_hz); }
 }

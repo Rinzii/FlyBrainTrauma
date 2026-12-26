@@ -1,14 +1,16 @@
 #include "looming.hpp"
 
+#include <ccmath/math/expo/exp.hpp>
+#include <ccmath/math/power/pow.hpp>
+
 #include <gtest/gtest.h>
 
 #include <bit>
-#include <cmath>
 #include <cstdint>
 
 namespace
 {
-    double hill_reference(double x) { return std::pow(x, 1.5) / (std::pow(0.2, 1.5) + std::pow(x, 1.5)); }
+    double hill_reference(double x) { return ccm::pow(x, 1.5) / (ccm::pow(0.2, 1.5) + ccm::pow(x, 1.5)); }
 }
 
 TEST(LoomingDrive, IsSilentWithoutExpansion)
@@ -36,7 +38,7 @@ TEST(LoomingDrive, FollowsTheDesignLaw)
     const fbt::LoomingDrive drive = fbt::looming_drive(size, expansion, 20.0, contrast);
     const double speed_term       = contrast * expansion / (expansion + 200.0);
     const double z                = (size - 60.0) / 25.0;
-    const double size_term        = contrast * std::exp(-0.5 * z * z);
+    const double size_term        = contrast * ccm::exp(-0.5 * z * z);
     EXPECT_NEAR(drive.lc4_hz, 200.0 * hill_reference(speed_term), 1e-9);
     EXPECT_NEAR(drive.lplc2_hz, 200.0 * hill_reference(size_term), 1e-9);
 }

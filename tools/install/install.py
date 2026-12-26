@@ -30,6 +30,7 @@ TARGETS = {
     "linux-x64-cpu": ("linux", "Linux", "linux-x64", "libfbt.so", "cpu"),
     "linux-x64-hip": ("linux", "Linux", "linux-x64", "libfbt.so", "hip"),
 }
+HELPER = "fbt_helper"
 STORE = ".FlyBrainTrauma"
 HEX = frozenset("0123456789abcdef")
 
@@ -200,6 +201,9 @@ def verify_layout(root: Path, build: dict, runtime) -> None:
             raise InstallError(f"Expected one {relative} entry in {mod / 'PluginInfo.xml'}")
     try:
         runtime.check_native(native, system)
+        if system == "mac":
+            plain(native.with_name(HELPER), directory=False)
+            runtime.check_native(native.with_name(HELPER), "mac-arm64", library=False)
     except runtime.GameError as error:
         raise InstallError(str(error)) from error
 
@@ -424,14 +428,14 @@ def backend_info(build: dict) -> None:
     requested = os.environ.get("FBT_BACKEND", "").strip().casefold() or "auto"
     print(f"Package backend {build['backend']}. Launch setting FBT_BACKEND={requested}. Mod Settings take priority.")
 
-    if requested not in ("cpu", "hip", "auto", "metal"):
-        print("Set FBT_BACKEND to cpu, auto, metal or hip before starting the host.")
+    if requested not in ("cpu", "hip", "cuda", "auto", "metal"):
+        print("Set FBT_BACKEND to cpu, auto, metal, cuda or hip before starting the host.")
 
     if build["backend"] == "cpu":
         print("This package is CPU only. Auto selects the CPU.")
         return
 
-    if requested in ("hip", "metal") and requested != build["backend"]:
+    if requested in ("hip", "cuda", "metal") and requested != build["backend"]:
         print(f"This package does not include {requested}. Set FBT_BACKEND=cpu or FBT_BACKEND=auto.")
     device = "Metal 4" if build["backend"] == "metal" else "HIP"
     print(f"Set FBT_BACKEND=auto to try {device} with CPU fallback, FBT_BACKEND={build['backend']} to request {device}, "

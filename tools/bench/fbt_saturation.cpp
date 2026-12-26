@@ -52,9 +52,10 @@ int main(int argc, char **argv)
     }
 
     using Clock                    = std::chrono::steady_clock;
-    constexpr std::uint32_t warmup = fbt::model::delay_slots;
-    constexpr std::uint32_t steps  = 5;
-    std::array<Clock::time_point, steps + 1> times{};
+    constexpr std::uint32_t warmup  = 2 * fbt::window_steps;
+    constexpr std::uint32_t windows = 5;
+    constexpr std::uint32_t steps   = windows * fbt::window_steps;
+    std::array<Clock::time_point, windows + 1> times{};
     std::size_t sample = 0;
     std::barrier fence(workers, [&]() noexcept { times[sample++] = Clock::now(); });
     std::vector<std::jthread> threads;
@@ -69,11 +70,11 @@ int main(int argc, char **argv)
                 }
 
                 fence.arrive_and_wait();
-                for (std::uint32_t s = 0; s < steps; ++s)
+                for (std::uint32_t window = 0; window < windows; ++window)
                 {
                     for (std::size_t i = worker; i < brains; i += workers)
                     {
-                        networks[i].step();
+                        networks[i].run(fbt::window_steps);
                     }
 
                     fence.arrive_and_wait();
@@ -89,7 +90,7 @@ int main(int argc, char **argv)
     for (const auto &network: networks)
     {
         if (network.total_spikes() != static_cast<std::uint64_t>(graph->neuron_count) * (steps + warmup) || network.step_index() != steps + warmup ||
-            !std::ranges::equal(network.last_step_spikes(), ids))
+            std::ranges::any_of(ids, [&](auto id) { return network.spikes(id) != steps + warmup; }))
         {
             std::println(stderr, "saturation check failed");
             return 1;

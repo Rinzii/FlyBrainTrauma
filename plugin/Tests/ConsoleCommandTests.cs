@@ -27,7 +27,9 @@ public sealed class ConsoleCommandTests
         Assert.Null(ClientCommand.Hud(["watch", "hud"]));
         Assert.Null(ClientCommand.Hud([]));
         Assert.Equal("fbt", ClientCommand.Relay([]));
-        foreach (string command in new[] { "jobs", "jobtest", "undo" })
+        Assert.Null(ClientCommand.Hud(["test", "scene", "disaster"]));
+        Assert.Equal("fbt test scene disaster", ClientCommand.Relay(["test", "scene", "disaster"]));
+        foreach (string command in new[] { "jobs", "jobtest", "undo", "offers", "brain", "senses", "body", "mood", "history" })
         {
             string[] args = ["debug", command];
             Assert.Null(ClientCommand.Hud(args));
@@ -38,6 +40,9 @@ public sealed class ConsoleCommandTests
     [Fact]
     public void RelaysNamesAsSingleArguments()
     {
+        Assert.Null(ClientCommand.Hud(["debug", "brain", "reset", "all"]));
+        Assert.Equal("fbt debug brain reset all", ClientCommand.Relay(["debug", "brain", "reset", "all"]));
+        Assert.Equal("fbt debug brain reset \"Ana Mo\"", ClientCommand.Relay(["debug", "brain", "reset", "Ana Mo"]));
         Assert.Equal("fbt watch \"葵 \\\"Mo\\\" \\\\ Pike\"", ClientCommand.Relay(["watch", "葵 \"Mo\" \\ Pike"]));
     }
 

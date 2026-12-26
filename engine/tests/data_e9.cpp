@@ -1,5 +1,7 @@
 #include "data_fixture.hpp"
 #include "model.hpp"
+#include "network.hpp"
+#include "population.hpp"
 #include "scenario.hpp"
 
 #include <gtest/gtest.h>
@@ -78,6 +80,25 @@ TEST(E9, SilenceGivesNoSpikes)
     const auto result = fbt::run_scenario(data_graph(), fbt::model::reference_seed, {}, {}, 12);
     ASSERT_TRUE(result.has_value()) << result.error();
     EXPECT_EQ(result->total_spikes, 0u);
+}
+
+TEST(E9, SmellFadesOnceItIsGone)
+{
+    const auto receptors = fbt::resolve_population(data_graph(), "class:olfactory");
+    const auto odor      = fbt::resolve_population(data_graph(), "ORN_DM1");
+    ASSERT_TRUE(receptors.has_value() && odor.has_value());
+    fbt::Network network(data_graph(), fbt::model::reference_seed);
+    network.set_stimulus(*receptors, 8.0);
+    network.set_stimulus(*odor, 100.0);
+    network.run(2 * fbt::model::steps_per_second);
+    EXPECT_GT(network.total_spikes(), 20'000u);
+    EXPECT_LT(network.total_spikes(), 200'000u);
+
+    network.clear_stimuli();
+    network.run(fbt::model::steps_per_second / 2);
+    const auto before = network.total_spikes();
+    network.run(fbt::model::steps_per_second / 2);
+    EXPECT_EQ(network.total_spikes(), before);
 }
 
 TEST(E9, LoomingMatchesTheReference)

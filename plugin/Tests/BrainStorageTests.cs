@@ -39,6 +39,8 @@ public sealed class BrainStorageTests : IDisposable
         return snapshot.Capture();
     }
 
+    private static byte[] Neural(BrainArchive archive, BrainIdentity id) => BrainEnvelope.Unpack(id.Seed, archive.Load()!.Value.State, out _).ToArray();
+
     private static Command Advance(BrainBatch batch, BrainBatch.Slot slot, int tick)
     {
         bool left = tick % 20 < 10;
@@ -62,7 +64,7 @@ public sealed class BrainStorageTests : IDisposable
         var original = roster.Regional("server", campaign, key);
         Assert.False(roster.Expected(original));
         Assert.NotEqual(original, roster.Regional("server", campaign, key + "1"));
-        Assert.NotEqual(original, roster.Regional("different", campaign, key));
+        Assert.Equal(original, roster.Regional("different", campaign, key));
         Assert.NotEqual(original, roster.Regional("server", new object(), key));
         Assert.Throws<InvalidDataException>(() => roster.Regional("server", campaign, " "));
         roster.Expect(original);
@@ -92,8 +94,9 @@ public sealed class BrainStorageTests : IDisposable
     {
         var envelope = new BrainEnvelope();
         var neural = new byte[] { 1, 2, 3 };
-        Assert.True(BrainEnvelope.Unpack(1, neural, out var legacy).SequenceEqual(neural));
-        Assert.Empty(legacy);
+        Assert.Throws<InvalidDataException>(() => BrainEnvelope.Unpack(1, neural, out _));
+        Assert.True(BrainEnvelope.Unpack(1, BrainEnvelope.Pack(1, neural, new()), out var none).SequenceEqual(neural));
+        Assert.Empty(none);
         Assert.Throws<InvalidDataException>(() => envelope.Register("bad key", () => [], _ => () => { }));
         byte[] shared = [1, 2];
         envelope.Register("social", () => shared, _ => () => { });
@@ -106,9 +109,11 @@ public sealed class BrainStorageTests : IDisposable
         Assert.Throws<InvalidDataException>(() => BrainEnvelope.Unpack(2, packed, out _));
         Assert.Throws<InvalidDataException>(() => BrainEnvelope.Unpack(1, packed[..^1], out _));
         Assert.Throws<InvalidDataException>(() => BrainEnvelope.Unpack(1, packed.Concat(new byte[] { 2 }).ToArray(), out _));
-        var older = new BrainEnvelope();
-        older.Prepare(parts)();
-        Assert.Equal(packed, BrainEnvelope.Pack(1, neural, older.Capture()));
+        var plain = new BrainEnvelope();
+        plain.Prepare(parts)();
+        Assert.Equal(packed, BrainEnvelope.Pack(1, neural, plain.Capture()));
+        packed[4] = 2;
+        Assert.Contains("newer version", Assert.Throws<NotSupportedException>(() => BrainEnvelope.Unpack(1, packed, out _)).Message);
         envelope.Register("huge", () => new byte[256 * 1024 + 1], _ => () => { });
         Assert.Throws<InvalidDataException>(() => envelope.Capture());
         Assert.Throws<InvalidDataException>(() => BrainEnvelope.Pack(1, neural,
@@ -216,7 +221,7 @@ public sealed class BrainStorageTests : IDisposable
         Drain(library);
         Assert.Equal(BrainState.Suspended, library.State(id));
         var archive = new BrainArchive(root, id);
-        Assert.True(state.AsSpan().SequenceEqual(archive.Load()!.Value.State));
+        Assert.Equal(state, Neural(archive, id));
         string path = archive.FileName(0, 1);
         File.Move(path, path + ".backup");
         library.Archive(id);
@@ -231,7 +236,7 @@ public sealed class BrainStorageTests : IDisposable
 
     [Fact]
     [Trait("Data", "Graph")]
-    public void LegacyNeuralStateMigratesToRegisteredComponentsAndKeepsUnknownParts()
+    public void SavesWithoutAComponentStartItEmptyAndUnknownPartsAreKept()
     {
         using var batch = BrainBatch.Load(Graph);
         using var library = new BrainLibrary(root, log.Add);
@@ -239,7 +244,7 @@ public sealed class BrainStorageTests : IDisposable
         byte value = 123;
         using (var slot = batch.StartBrain(id.Seed))
         {
-            archive.Save(Checkpoint(slot));
+            archive.Save(BrainEnvelope.Pack(id.Seed, Checkpoint(slot), new()));
             using var brain = library.Attach(slot, id, "Ana", 0);
             brain.Register("visits", () => [value], bytes => () => value = bytes.IsEmpty ? (byte)0 : bytes.Span[0]);
             Wait(brain);
@@ -259,6 +264,24 @@ public sealed class BrainStorageTests : IDisposable
         Drain(library);
         BrainEnvelope.Unpack(id.Seed, archive.Load()!.Value.State, out var parts);
         Assert.Equal(new byte[] { 42 }, parts["visits"]);
+    }
+
+    [Fact]
+    [Trait("Data", "Graph")]
+    public void AFailedLoadDoesNotBreakShutdown()
+    {
+        using var batch = BrainBatch.Load(Graph);
+        var library = new BrainLibrary(root, log.Add);
+        using var slot = batch.StartBrain(id.Seed);
+        var brain = library.Attach(slot, id, "Ana", 0, expected: true);
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            brain.Update(0);
+            return !brain.Loading;
+        }, 5000));
+        Assert.True(brain.Blocked);
+        library.Dispose();
+        Assert.Single(log, line => line.Contains("Expected saved state is missing"));
     }
 
     [Fact]
@@ -283,7 +306,7 @@ public sealed class BrainStorageTests : IDisposable
         library.Archive(id);
         Drain(library);
         Assert.Equal(BrainState.Archived, library.State(id));
-        Assert.True(state.AsSpan().SequenceEqual(new BrainArchive(root, id).Load()!.Value.State));
+        Assert.Equal(state, Neural(new BrainArchive(root, id), id));
     }
 
     [Fact]

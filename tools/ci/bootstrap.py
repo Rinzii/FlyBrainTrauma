@@ -33,7 +33,6 @@ HIP_VERSION = """#pragma once
 """
 TARGETS = ("windows-x64-cpu", "windows-x64-hip", "macos-x64", "macos-arm64", "linux-x64-cpu", "linux-x64-hip")
 DEPENDENCIES = {
-    "assets/dependencies/ccmath.tar.gz": "bba23681c919a116c57b0886e9be6f228783aaad53c0b7688ae3278ebce914bd",
     "assets/dependencies/googletest.tar.gz": "880ea2ca404a7f98ff06488ee8b36f3244409264cf3be53533e8e584868651cd",
     "assets/dependencies/benchmark.tar.gz": "bab0451d45c77298ee138a6458d0204b6fa039c40b287e06bfb4915da394beee",
     "assets/dependencies/metal-cpp.tar.gz": "81b889435b3ec50adf87d9ff092862706d49c4f4231de945aef21c58fe5522aa",
@@ -176,12 +175,20 @@ def hip_headers() -> list[Path]:
     return directories
 
 
-def hip_compiler() -> Path:
-    compiler = program(os.environ.get("FBT_HIP_COMPILER", "clang++"))
+def device_compiler(setting: str, device: str, names: tuple[str, ...]) -> Path:
+    compiler = program(os.environ.get(setting, "clang++"))
     targets = subprocess.check_output([compiler, "--print-targets"], text=True)
-    if not any(line.split()[0] in ("amdgcn", "amdgpu") for line in targets.splitlines() if line.strip()):
-        raise RuntimeError(f"{compiler} lacks AMDGPU support. Set FBT_HIP_COMPILER to an AMDGPU-capable clang++")
+    if not any(line.split()[0] in names for line in targets.splitlines() if line.strip()):
+        raise RuntimeError(f"{compiler} lacks {device} support. Set {setting} to an {device}-capable clang++")
     return compiler
+
+
+def hip_compiler() -> Path:
+    return device_compiler("FBT_HIP_COMPILER", "AMDGPU", ("amdgcn", "amdgpu"))
+
+
+def cuda_compiler() -> Path:
+    return device_compiler("FBT_CUDA_COMPILER", "NVPTX", ("nvptx64",))
 
 
 def configure(target: str) -> list[str]:
@@ -208,6 +215,9 @@ def configure(target: str) -> list[str]:
         compiler = hip_compiler()
         includes = ";".join(path.as_posix() for path in hip_headers())
         flags.extend(("-DFBT_ENABLE_HIP=ON", f"-DFBT_HIP_COMPILER={compiler.as_posix()}", f"-DFBT_HIP_HEADERS={includes}"))
+
+        if os.environ.get("FBT_CUDA_COMPILER"):
+            flags.extend(("-DFBT_ENABLE_CUDA=ON", f"-DFBT_CUDA_COMPILER={cuda_compiler().as_posix()}"))
     else:
         flags.append("-DFBT_ENABLE_HIP=OFF")
     return flags

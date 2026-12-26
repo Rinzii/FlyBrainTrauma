@@ -4,6 +4,9 @@
 #include "rng.hpp"
 
 #include <algorithm>
+#include <ccmath/ext/clamp.hpp>
+#include <ccmath/math/basic/max.hpp>
+#include <ccmath/math/basic/min.hpp>
 #include <ccmath/math/expo/exp.hpp>
 
 namespace fbt
@@ -115,6 +118,44 @@ namespace fbt
         }
     }
 
+    std::array<std::uint32_t, MushroomBody::pattern> Memory::assembly(std::size_t side, std::uint32_t cue) const
+    {
+        constexpr auto base = MushroomBody::categories * MushroomBody::common;
+        constexpr auto size = MushroomBody::pattern - MushroomBody::common;
+        const auto &pool    = m_circuit->projection[side];
+        const auto category = (cue - 1) % MushroomBody::categories;
+        const auto feature  = rng::mix64(cue) % ((pool.size() - base) / size);
+        std::array<std::uint32_t, MushroomBody::pattern> cells{};
+        for (std::size_t k = 0; k < MushroomBody::common; ++k)
+        {
+            cells[k] = pool[category * MushroomBody::common + k];
+        }
+
+        for (std::size_t k = 0; k < size; ++k)
+        {
+            cells[MushroomBody::common + k] = pool[base + feature * size + k];
+        }
+
+        return cells;
+    }
+
+    float Memory::learned(std::size_t side) const
+    {
+        if (m_cue[side] == 0)
+        {
+            return 0.0f;
+        }
+
+        float total = 0.0f;
+        for (auto neuron: assembly(side, m_cue[side]))
+        {
+            const auto &synapse = m_traces[m_circuit->index[neuron]].synapse;
+            total += ccm::max(synapse[0].labile + synapse[0].stable, synapse[1].labile + synapse[1].stable);
+        }
+
+        return ccm::min(1.0f, 2.0f * total / static_cast<float>(MushroomBody::pattern));
+    }
+
     std::span<const Pulse> Memory::present(const Experience &input, std::uint64_t step)
     {
         if (!m_circuit)
@@ -131,32 +172,28 @@ namespace fbt
             const bool changed = cue != m_cue[side];
             if (cue == 0 || changed)
             {
-                m_cue[side]             = cue;
                 m_reading.valence[side] = 0.0f;
+            }
+
+            if (cue == 0)
+            {
+                m_cue[side] = 0;
+                continue;
             }
 
             // A due step more than one interval ahead came from another network clock.
             const bool waiting = step < m_next[side] && m_next[side] - step <= interval;
-            if (cue == 0 || (waiting && !(changed && reinforced)))
+            if (waiting && !(changed && reinforced))
             {
                 continue;
             }
 
+            m_cue[side]             = cue;
             m_next[side]            = step + interval;
             m_reading.valence[side] = 0.0f;
-            const auto &pool    = m_circuit->projection[side];
-            const auto category = (cue - 1) % MushroomBody::categories;
-            for (std::size_t k = 0; k < MushroomBody::common; ++k)
+            for (auto neuron: assembly(side, cue))
             {
-                m_pulses.push_back({pool[category * MushroomBody::common + k], 1});
-            }
-
-            constexpr auto base = MushroomBody::categories * MushroomBody::common;
-            constexpr auto size = MushroomBody::pattern - MushroomBody::common;
-            const auto feature  = rng::mix64(cue) % ((pool.size() - base) / size);
-            for (std::size_t k = 0; k < size; ++k)
-            {
-                m_pulses.push_back({pool[base + feature * size + k], 1});
+                m_pulses.push_back({neuron, 1});
             }
         }
 
@@ -173,7 +210,7 @@ namespace fbt
             {
                 for (auto neuron: m_circuit->dopamine[i])
                 {
-                    m_pulses.push_back({neuron, std::min(4u, bursts[i] + 1u)});
+                    m_pulses.push_back({neuron, ccm::min(4u, bursts[i] + 1u)});
                 }
             }
         }
@@ -203,13 +240,13 @@ namespace fbt
                 count += spikes[neuron];
             }
 
-            read.dopamine[i]    = std::clamp((static_cast<float>(count) / static_cast<float>(population.size()) - 1.0f) / 3.0f, 0.0f, 1.0f);
+            read.dopamine[i]    = ccm::ext::clamp((static_cast<float>(count) / static_cast<float>(population.size()) - 1.0f) / 3.0f, 0.0f, 1.0f);
             const auto &output  = m_circuit->output[i];
             const auto avoid    = spikes[output[0]];
             const auto approach = spikes[output[1]];
             read.output_spikes[0] += avoid;
             read.output_spikes[1] += approach;
-            if (m_cue[i] && (avoid || approach))
+            if (input.cue[i] && input.cue[i] == m_cue[i] && (avoid || approach))
             {
                 read.valence[i] = static_cast<float>(approach != 0) - static_cast<float>(avoid != 0);
             }
@@ -274,7 +311,7 @@ namespace fbt
                     const float previous = synapse.labile + synapse.stable;
                     synapse.labile *= short_decay;
                     synapse.stable *= long_decay;
-                    synapse.primed = std::min(1.0f, synapse.primed * fade + synapse.tag * (1.0f - maturation));
+                    synapse.primed = ccm::min(1.0f, synapse.primed * fade + synapse.tag * (1.0f - maturation));
                     synapse.tag *= maturation;
                     if (count && !reinforced)
                     {
@@ -291,9 +328,9 @@ namespace fbt
                     {
                         const float transfer = 0.38f * teaching * synapse.primed * (0.94f - synapse.stable);
                         synapse.stable += transfer;
-                        synapse.labile = std::max(0.0f, synapse.labile - transfer);
+                        synapse.labile = ccm::max(0.0f, synapse.labile - transfer);
                         synapse.labile += 0.55f * teaching * (0.94f - synapse.stable - synapse.labile);
-                        synapse.tag = std::max(synapse.tag, teaching);
+                        synapse.tag = ccm::max(synapse.tag, teaching);
                         synapse.primed *= 1.0f - teaching;
                         read.consolidated += transfer;
                         paired = true;
@@ -309,7 +346,11 @@ namespace fbt
         }
 
         read.pairings += paired;
-        const auto value = read.valence;
-        return (input.cue[0] && input.cue[1] && input.cue[0] != input.cue[1]) ? (value[1] - value[0]) * 0.5f : 0.0f;
+        if (input.cue[0] == 0 || input.cue[1] == 0 || input.cue[0] == input.cue[1])
+        {
+            return 0.0f;
+        }
+
+        return (read.valence[1] * learned(1) - read.valence[0] * learned(0)) * 0.5f;
     }
 }

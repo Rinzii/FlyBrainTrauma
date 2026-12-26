@@ -34,7 +34,10 @@ internal static class CrewStream
     public const int PageSize = 16;
     public const int Width = (int)Signal.Count;
     public const int MaxValues = Width * PerPacket;
+
+    // Each float can hold 24 bits of the step count exactly.
     public const int StepRadix = 1 << 24;
+
     public const uint Discharge = 32u;
     public const uint RecoveryMask = 4u | 8u | 16u | Discharge;
 

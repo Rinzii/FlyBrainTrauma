@@ -1,10 +1,13 @@
 #include "runtime.hpp"
 #include "checkpoint.hpp"
 
+#include <ccmath/math/basic/max.hpp>
+#include <ccmath/math/basic/min.hpp>
+#include <ccmath/math/compare/isfinite.hpp>
+
 #include <algorithm>
 #include <charconv>
 #include <chrono>
-#include <cmath>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
@@ -203,6 +206,7 @@ namespace fbt
 
         auto slot = make_slot(config);
 
+        // This brain should skip any frames we already submitted.
         std::lock_guard lock(m_mutex);
         slot->first_step = m_stats.steps_owed;
         m_slots.push_back(std::move(slot));
@@ -315,6 +319,22 @@ namespace fbt
         return FBT_OK;
     }
 
+    fbt_status Engine::rouse(std::uint64_t brain_id)
+    {
+        std::lock_guard lock(m_mutex);
+        for (const std::unique_ptr<Slot> &slot: m_slots)
+        {
+            if (!slot->released && slot->config.brain_id == brain_id)
+            {
+                slot->roused.store(true, std::memory_order_relaxed);
+
+                return FBT_OK;
+            }
+        }
+
+        return FBT_BAD_ARGUMENT;
+    }
+
     fbt_status Engine::mute(std::uint64_t brain_id, bool muted)
     {
         std::lock_guard lock(m_mutex);
@@ -333,7 +353,7 @@ namespace fbt
 
     fbt_status Engine::frame_begin(const fbt_frame_header &header, fbt_observation **records, std::uint32_t *capacity, bool wait)
     {
-        if (header.steps_owed == 0 || header.steps_owed > FBT_MAX_STEPS_PER_FRAME)
+        if (header.steps_owed == 0 || header.steps_owed > FBT_MAX_STEPS_PER_FRAME || header.steps_owed % FBT_STEPS_PER_WINDOW != 0)
         {
             return FBT_BAD_ARGUMENT;
         }
@@ -484,6 +504,12 @@ namespace fbt
         return true;
     }
 
+    void Engine::wait_past(std::uint64_t steps)
+    {
+        std::unique_lock lock(m_mutex);
+        m_progress.wait(lock, [&] { return m_exited || m_worker_error || m_stats.steps_completed > steps; });
+    }
+
     fbt_device Engine::device()
     {
         std::lock_guard lock(m_mutex);
@@ -521,7 +547,7 @@ namespace fbt
             }
         }
 
-        const auto size = std::min<std::size_t>(capacity - 1, message.size());
+        const auto size = ccm::min<std::size_t>(capacity - 1, message.size());
         std::copy_n(message.data(), size, detail);
         detail[size] = '\0';
     }
@@ -589,6 +615,7 @@ namespace fbt
 
         for (auto &slot: m_slots)
         {
+            // Comparing IDs would let a load started before a reset overwrite the new brain.
             if (slot->released || slot->identity != request->identity || slot->replacing)
             {
                 continue;
@@ -840,6 +867,7 @@ namespace fbt
                 m_transfers.clear();
                 m_space.notify_all();
                 m_idle.notify_all();
+                m_progress.notify_all();
                 break;
             }
 
@@ -857,7 +885,7 @@ namespace fbt
 
                 ++m_stats.slices_completed;
                 m_stats.slice_wall_ms_total += command.slice_wall_ms;
-                m_stats.slice_wall_ms_max = std::max(m_stats.slice_wall_ms_max, static_cast<double>(command.slice_wall_ms));
+                m_stats.slice_wall_ms_max = ccm::max(m_stats.slice_wall_ms_max, static_cast<double>(command.slice_wall_ms));
 
                 if (!slot->released && !slot->replacing)
                 {
@@ -875,16 +903,20 @@ namespace fbt
             m_newest_update = frame.header.update_index;
             m_head          = (m_head + 1) % m_frames.size();
             --m_size;
+            m_progress.notify_all();
 
             if (m_size + 1 == m_frames.size())
             {
                 m_space.notify_one();
             }
 
-            if (m_gpu && !m_pending && !m_stopping && m_compute.backend == FBT_BACKEND_AUTO && m_compute.reserve &&
-                m_budget.over_budget(m_device, frame.header.steps_owed, m_compute.reserve, m_gpu->working_set()))
+            if (m_gpu && !m_pending && !m_stopping && m_compute.backend == FBT_BACKEND_AUTO && m_compute.reserve)
             {
-                reconfigure(lock, m_compute, true);
+                m_budget.measure(m_device, frame.header.steps_owed, m_compute.reserve);
+                if (HostBudget::out_of_memory(m_device, m_compute.reserve, m_gpu->working_set()))
+                {
+                    reconfigure(lock, m_compute, true);
+                }
             }
 
             if (m_size == 0)
@@ -905,6 +937,7 @@ namespace fbt
         lock.lock();
         m_exited = true;
         m_exited_signal.notify_all();
+        m_progress.notify_all();
     }
 
     void Engine::process(const Frame &frame)
@@ -933,7 +966,7 @@ namespace fbt
         m_cpu_slots.clear();
         m_gpu_slots.clear();
         m_jobs.clear();
-        const auto quota = m_gpu ? std::min<std::size_t>(m_compute.gpu_limit, m_active.size()) : 0;
+        const auto quota = m_gpu ? ccm::min<std::size_t>(ccm::min(m_compute.gpu_limit, m_budget.room()), m_active.size()) : 0;
         for (auto *slot: m_active)
         {
             if (slot->resident.storage && m_gpu_slots.size() < quota)
@@ -979,7 +1012,7 @@ namespace fbt
         using Millis = std::chrono::duration<float, std::milli>;
 
         const auto cpu_start = Clock::now();
-        const auto workers   = std::min<std::size_t>(m_cpu_slots.size(), m_compute.workers);
+        const auto workers   = ccm::min<std::size_t>(m_cpu_slots.size(), m_compute.workers);
         m_next.store(0, std::memory_order_relaxed);
         const auto helpers = m_jobs.empty() && workers ? workers - 1 : workers;
         if (helpers)
@@ -1064,6 +1097,8 @@ namespace fbt
             m_measurement.batch     = static_cast<std::uint32_t>(m_active.size());
             m_frame_cost.cpu_brains = m_measurement.batch;
             m_frame_cost.gpu_brains = 0;
+
+            // The CPU brains have already advanced this frame.
             m_cpu_slots.swap(m_gpu_slots);
             m_next.store(0, std::memory_order_relaxed);
             run_slices(frame);
@@ -1074,9 +1109,9 @@ namespace fbt
         m_frame_cost.gpu_ms = Millis(gpu_end - gpu_start).count();
         if (helpers && m_participants != 0)
         {
-            auto begin              = std::max(gpu_start, m_first_cpu);
-            auto end                = std::min(gpu_end, m_last_cpu);
-            m_frame_cost.overlap_ms = std::max(0.0f, Millis(end - begin).count());
+            auto begin              = ccm::max(gpu_start, m_first_cpu);
+            auto end                = ccm::min(gpu_end, m_last_cpu);
+            m_frame_cost.overlap_ms = ccm::max(0.0f, Millis(end - begin).count());
         }
 
         for (std::size_t i = 0; i < m_jobs.size(); ++i)
@@ -1103,7 +1138,7 @@ namespace fbt
             }
 
             const Frame &frame = m_frames[m_head];
-            m_first_cpu        = std::min(m_first_cpu, std::chrono::steady_clock::now());
+            m_first_cpu        = ccm::min(m_first_cpu, std::chrono::steady_clock::now());
             lock.unlock();
             run_slices(frame);
             lock.lock();
@@ -1120,6 +1155,10 @@ namespace fbt
     {
         slot->slice_muted = slot->muted.load(std::memory_order_relaxed);
         slot->brain->set_muted(slot->slice_muted);
+        if (slot->roused.exchange(false, std::memory_order_relaxed))
+        {
+            slot->brain->rouse();
+        }
 
         LoomingObservation observation;
         CrewStimulus crew;
@@ -1201,7 +1240,7 @@ namespace fbt
 
         for (float value: record.values)
         {
-            if (!std::isfinite(value))
+            if (!ccm::isfinite(value))
             {
                 return false;
             }

@@ -11,7 +11,7 @@ internal sealed class CrewPage
     private int total;
     private ushort watched;
 
-    internal void Capture(FlyCrew crew, InspectRequest request, uint update)
+    internal void Capture(FlyCrew crew, WatchRequest request, uint update)
     {
         if (frame == update)
         {
@@ -22,7 +22,7 @@ internal sealed class CrewPage
         watched = crew.Watched?.Bot?.ID ?? 0;
         total = request.Focus ? Math.Min(1, crew.BrainCount) : crew.BrainCount;
         first = CrewStream.Start(request.Page, total);
-        count = Math.Min(total - first, CrewStream.PageSize);
+        count = Math.Clamp(total - first, 1, CrewStream.PageSize);
 
         for (int offset = 0; offset < count; offset += CrewStream.PerPacket)
         {
@@ -35,6 +35,12 @@ internal sealed class CrewPage
         }
 
         var regions = crew.Regions;
+        if (total == 0)
+        {
+            Array.Clear(chunks[0]);
+            CrewBrain.ReadRegions(chunks[0], regions);
+        }
+
         int index = 0;
         int written = 0;
         foreach (var brain in crew.Members)

@@ -17,20 +17,19 @@ internal sealed class BrainView
     private readonly float[] lc4 = new float[HistoryLength];
     private readonly float[] lplc2 = new float[HistoryLength];
     private readonly bool[] gaps = new bool[HistoryLength];
-    private float[] values           = [];
-    private float age                = float.PositiveInfinity;
+    private readonly float[] values = new float[CrewStream.Width];
+    private float age = float.PositiveInfinity;
     private int next;
     private float untilAsk;
     private float sinceStep;
 
     public bool HasServer => age < float.PositiveInfinity;
-    public bool HasActivity => values.Length == CrewStream.Width;
     public int Samples { get; private set; }
     public uint Frame { get; private set; }
     public ulong Step => (ulong)this[Signal.StepHigh] * CrewStream.StepRadix + (ulong)this[Signal.StepLow];
     public float Rate => this[Signal.Steps] > 0 ? this[Signal.Spikes] * 2000f / this[Signal.Steps] : 0f;
     public bool Waiting => sinceStep > StaleS;
-    public float this[Signal signal] => HasActivity ? values[(int)signal] : 0f;
+    public float this[Signal signal] => values[(int)signal];
 
     private uint RequestedAndRecovery => (uint)this[Signal.RequestedAndRecovery];
     public uint Requested => RequestedAndRecovery & 15u;
@@ -40,17 +39,9 @@ internal sealed class BrainView
 
     public bool IsStale => age > StaleS;
 
-    public bool HasBot => !IsStale && Bot != 0 && (values.Length == (int)Readout.Goal || values.Length == (int)Readout.Escape || HasMetrics);
+    public bool HasBot => !IsStale && Bot != 0;
 
-    public bool HasCrew => values.Length >= (int)Readout.Escape;
-
-    public bool HasMetrics => values.Length == (int)Readout.Task || HasDetails;
-
-    public bool HasDetails => values.Length == (int)Readout.RegionalActive || HasRegions;
-
-    public bool HasRegions => values.Length == (int)Readout.Count || HasActivity;
-
-    public float this[Readout readout] => (int)readout < values.Length ? values[(int)readout] : 0f;
+    public float this[Readout readout] => values[(int)readout];
 
     public ushort Bot => (ushort)this[Readout.Bot];
 
@@ -60,48 +51,36 @@ internal sealed class BrainView
 
     public void Receive(ReadOnlySpan<float> reading, uint frame = 0)
     {
-        bool isSameBot = HasBot && values.Length == reading.Length && this[Readout.Bot] == reading[(int)Readout.Bot];
-        float elapsed = isSameBot && HasMetrics ? reading[(int)Readout.BrainSeconds] - this[Readout.BrainSeconds] : 0f;
-        bool measured = reading.Length == CrewStream.Width;
-        ulong step = measured ? (ulong)reading[(int)Signal.StepHigh] * CrewStream.StepRadix + (ulong)reading[(int)Signal.StepLow] : 0;
-        if (isSameBot && measured)
-        {
-            elapsed = ((long)step - (long)Step) / 2000f;
-        }
-
-        bool reset = !isSameBot || HasMetrics && (reading[(int)Readout.Epoch] != this[Readout.Epoch] || elapsed is < 0f or > StaleS);
+        bool isSameBot = HasBot && this[Readout.Bot] == reading[(int)Readout.Bot];
+        ulong step = (ulong)reading[(int)Signal.StepHigh] * CrewStream.StepRadix + (ulong)reading[(int)Signal.StepLow];
+        float elapsed = isSameBot ? ((long)step - (long)Step) / 2000f : 0f;
+        bool reset = !isSameBot || reading[(int)Readout.Epoch] != this[Readout.Epoch] || elapsed is < 0f or > StaleS;
         if (reset)
         {
             ClearGraphs();
         }
 
-        bool advanced = reset || !HasMetrics || elapsed > 0f;
+        bool advanced = reset || elapsed > 0f;
         if (advanced)
         {
             sinceStep = 0f;
         }
 
-        bool gap = !reset && measured && step != Step + (ulong)reading[(int)Signal.Steps];
-        if (values.Length != reading.Length)
-        {
-            values = new float[reading.Length];
-        }
+        bool gap = !reset && step != Step + (ulong)reading[(int)Signal.Steps];
 
+        // The bot can change jobs between neural steps.
         reading.CopyTo(values);
         age = 0f;
         Frame = frame;
-        if (!HasBot || measured && (!advanced || this[Signal.Steps] == 0))
+
+        if (!HasBot || !advanced || this[Signal.Steps] == 0)
         {
             return;
         }
 
-        if (advanced)
-        {
-            Samples = Math.Min(HistoryLength, Samples + 1);
-            next = (next + 1) % HistoryLength;
-        }
-
-        int index = (next + HistoryLength - 1) % HistoryLength;
+        int index = next;
+        Samples = Math.Min(HistoryLength, Samples + 1);
+        next = (next + 1) % HistoryLength;
         history[index] = this[Readout.GiantFiberHz];
         activity[index] = Rate;
         durations[index] = this[Signal.Steps] / 2000f;
@@ -131,8 +110,8 @@ internal sealed class BrainView
 
     public void Forget()
     {
-        values = [];
-        age    = float.PositiveInfinity;
+        Array.Clear(values);
+        age = float.PositiveInfinity;
         untilAsk = 0f;
         sinceStep = 0f;
         Frame = 0;
@@ -220,6 +199,16 @@ internal sealed class BrainView
         CrewTask.Check => "Check equipment",
         CrewTask.Oxygen => "Replace oxygen tank",
         CrewTask.DivingGear => "Find diving gear",
+        CrewTask.Retreat => "Retreat",
+        CrewTask.Undress => "Put diving suit away",
+        CrewTask.Tidy => "Tidy up",
+        CrewTask.Defend => "Man turret",
+        CrewTask.Drain => "Pump out water",
+        CrewTask.Reload => "Load ammunition",
+        CrewTask.Respond => "Answer a call",
+        CrewTask.Errand => "Carry out order",
+        CrewTask.Prune => "Burn back growth",
+        CrewTask.Pastime => "Off duty",
         _ => this[Readout.Escape] > 0f ? "Escape" : "None"
     };
 
@@ -241,7 +230,7 @@ internal sealed class BrainView
 
         float walk = this[Readout.Walk];
         string side = walk > 0f ? "right" : "left";
-        float escape = this[HasMetrics ? Readout.Escape : Readout.Thrust];
+        float escape = this[Readout.Escape];
         if (escape > 0f)
         {
             string action = MathF.Abs(walk) < RunsFrom ? "stays put" : $"flees {side}";
@@ -249,48 +238,29 @@ internal sealed class BrainView
             return Text($"{action}  thrust {escape:0.00}  turn {this[Readout.Turn]:0.00}");
         }
 
-        if (HasDetails)
+        return (CrewPhase)this[Readout.Phase] switch
         {
-            return (CrewPhase)this[Readout.Phase] switch
-            {
-                CrewPhase.Looking when this[Signal.LeftCue] > 0f || this[Signal.RightCue] > 0f => "considering work",
-                CrewPhase.Navigating => MathF.Abs(walk) < RunsFrom ? "navigating" : $"approaching {side}",
-                CrewPhase.InReach => Task == CrewTask.Wait ? "holding position" : "in reach",
-                CrewPhase.Working => "working",
-                CrewPhase.Escaping => "escaping",
-                CrewPhase.Muted => "muted",
-                CrewPhase.Loading => "loading memory",
-                CrewPhase.Blocked => "blocked by memory load",
-                CrewPhase.Unavailable => "unable to act",
-                CrewPhase.Failed => "objective failed",
-                CrewPhase.Finished => "finished",
-                CrewPhase.Busy => "busy",
-                _ => "looking for work"
-            };
-        }
-
-        if (this[Readout.Acting] != 0f)
-        {
-            return "working";
-        }
-
-        return MathF.Abs(walk) < RunsFrom ? "stays put" : $"approaches {side}";
+            CrewPhase.Looking when this[Signal.LeftCue] > 0f || this[Signal.RightCue] > 0f => "considering work",
+            CrewPhase.Navigating => MathF.Abs(walk) < RunsFrom ? "navigating" : $"approaching {side}",
+            CrewPhase.InReach => Task == CrewTask.Wait ? "holding position" : "in reach",
+            CrewPhase.Working => "working",
+            CrewPhase.Escaping => "escaping",
+            CrewPhase.Muted => "muted",
+            CrewPhase.Loading => "loading memory",
+            CrewPhase.Blocked => "blocked by memory load",
+            CrewPhase.Unavailable => "unable to act",
+            CrewPhase.Failed => "objective failed",
+            CrewPhase.Finished => "finished",
+            CrewPhase.Busy => "busy",
+            _ => "looking for work"
+        };
     }
 
     public string Pace()
     {
-        if (!HasMetrics)
-        {
-            return Text($"{this[Readout.Speed]:0.00}x game time, {this[Readout.BehindMs]:0} ms behind");
-        }
-
         string speed = sinceStep > StaleS ? "awaiting step" : Text($"{this[Readout.Speed]:0.00}x game");
         return Text($"epoch {this[Readout.Epoch]:0}  {this[Readout.BrainSeconds]:0.0} s  {speed}");
     }
-
-    public string Delay() => Text($"wait {this[Readout.WaitMs]:0.00} ms  lag {this[Readout.BehindMs]:0} ms");
-
-    public string Learning() => Text($"{this[Readout.Pairings]:0} pairings  {this[Readout.ModifiedWeights]:0} modified weights");
 
     public string Weights() => Text($"labile {this[Readout.Labile]:0.00}  stable {this[Readout.Stable]:0.00}");
 
@@ -305,15 +275,10 @@ internal sealed class BrainView
             return !HasServer ? "Fly brain overlay: waiting for the server" : "Fly brain overlay: the server went quiet";
         }
 
-        if (HasRegions)
-        {
-            return $"Regional brains  {Regions()}\n{Archives()}";
-        }
-
-        return HasBot ? "Fly brain overlay: waiting for the crewmate" : "Fly brain overlay: no crewmate is bound";
+        return this[Readout.RegionalTotal] > 0f ? $"Regional brains  {Regions()}\n{Archives()}" : "Fly brain overlay: no crewmate is bound";
     }
 
-    private bool UsesGpu => this[Readout.Backend] is 2f or 4f;
+    private bool UsesGpu => DeviceReading.IsGpu((uint)this[Readout.Backend]);
     private bool HasBusy => this[Readout.GpuBusy] is >= 0f and <= 1f;
 
     public string Backend()
@@ -323,7 +288,7 @@ internal sealed class BrainView
             return this[Readout.Backend] == 1f ? "CPU" : "unavailable";
         }
 
-        string mode = this[Readout.Backend] == 4f ? "Metal 4" : "HIP";
+        string mode = DeviceReading.BackendName((uint)this[Readout.Backend]);
         string busy = HasBusy ? Text($"{this[Readout.GpuBusy]:0.0%} busy") : "busy unavailable";
 
         return Text($"{mode}  {busy}  {this[Readout.DeviceMiB]:0.0} MiB allocated");

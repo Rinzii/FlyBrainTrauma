@@ -1,10 +1,13 @@
 #include "brain.hpp"
 #include "checkpoint.hpp"
 #include "data_fixture.hpp"
+#include "fbt.h"
+
+#include <ccmath/math/basic/fabs.hpp>
+#include <ccmath/math/basic/min.hpp>
 
 #include <algorithm>
 #include <array>
-#include <cmath>
 #include <cstring>
 #include <iostream>
 
@@ -23,7 +26,7 @@ namespace
     {
         while (steps)
         {
-            const auto slice = std::min(steps, steps % 100 == 34 ? 34u : 33u);
+            const auto slice = ccm::min(steps, steps % 100 == 36 ? 36u : 32u);
             brain.advance({}, slice, {.experience = {.learn = learn}});
             steps -= slice;
         }
@@ -31,9 +34,9 @@ namespace
 
     void pair(Brain &brain, std::uint32_t cue, bool rewarded, bool learn, bool unpaired)
     {
-        brain.advance({}, 33, {.experience = {{cue, cue}, 0, 0, learn}});
-        rest(brain, unpaired ? 6000 : 67, learn);
-        brain.advance({}, 33, {.experience = {{}, rewarded ? 3u : 0u, rewarded ? 0u : 3u, learn}});
+        brain.advance({}, 32, {.experience = {{cue, cue}, 0, 0, learn}});
+        rest(brain, unpaired ? 6000 : 68, learn);
+        brain.advance({}, 32, {.experience = {{}, rewarded ? 3u : 0u, rewarded ? 0u : 3u, learn}});
         rest(brain, 5800, learn);
     }
 
@@ -46,12 +49,21 @@ namespace
         }
     }
 
+    template<int value>
+    std::vector<std::byte> append(std::span<const std::byte> state)
+    {
+        std::vector next(state.begin(), state.end());
+        next.push_back(std::byte{value});
+
+        return next;
+    }
+
     float test_choice(Brain &brain, std::uint32_t left, std::uint32_t right)
     {
         float output = 0;
         for (int i = 0; i < 12; ++i)
         {
-            const auto slice = brain.advance({}, i % 3 == 2 ? 34 : 33, {0.55, 0.55, false, {{left, right}, 0, 0, false}});
+            const auto slice = brain.advance({}, i % 3 == 2 ? 36 : 32, {0.55, 0.55, false, {{left, right}, 0, 0, false}});
             output += slice.approach;
         }
 
@@ -132,10 +144,25 @@ TEST(Conditioning, ReinforcedOutcomesAndMovedMemoriesPresentThroughTheThrottle)
     constexpr auto burst = 2 * MushroomBody::pattern;
     EXPECT_EQ(kenyon({{1, 1}}, 1000), burst);
     EXPECT_EQ(kenyon({{2, 2}}, 1033), 0u);
-    EXPECT_EQ(kenyon({{3, 3}, 3, 0}, 1066), burst);
-    EXPECT_EQ(kenyon({{3, 3}, 0, 3}, 1099), 0u);
-    EXPECT_EQ(kenyon({{4, 4}}, 1266), burst);
+    EXPECT_EQ(kenyon({{2, 2}, 3, 0}, 1066), burst);
+    EXPECT_EQ(kenyon({{3, 3}, 3, 0}, 1099), burst);
+    EXPECT_EQ(kenyon({{3, 3}, 0, 3}, 1132), 0u);
+    EXPECT_EQ(kenyon({{4, 4}}, 1299), burst);
     EXPECT_EQ(kenyon({{4, 4}}, 33), burst);
+}
+
+TEST(Conditioning, UnfamiliarCuesDoNotSteer)
+{
+    for (std::uint32_t first = 1; first <= 16; first += 5)
+    {
+        const auto second = first % 16 + 1;
+        Brain naive(fbt::test::data_graph(), 9001 + first, wiring());
+        for (int i = 0; i < 60; ++i)
+        {
+            const auto slice = naive.advance({}, i % 3 == 2 ? 36 : 32, {.experience = {{first, second}}});
+            ASSERT_LT(ccm::abs(slice.approach), 0.1f) << "cues " << first << " and " << second << " at slice " << i;
+        }
+    }
 }
 
 TEST(Conditioning, RepeatedInputHabituatesAndSpacedTrainingConsolidates)
@@ -146,7 +173,7 @@ TEST(Conditioning, RepeatedInputHabituatesAndSpacedTrainingConsolidates)
     auto rapid    = animal;
     auto response = [&]
     {
-        animal.advance({}, 33, {.experience = {{1, 1}}});
+        animal.advance({}, 32, {.experience = {{1, 1}}});
         const auto &reading = animal.memory().reading();
 
         return reading.output_spikes[0] + reading.output_spikes[1];
@@ -156,11 +183,11 @@ TEST(Conditioning, RepeatedInputHabituatesAndSpacedTrainingConsolidates)
     EXPECT_GT(initial, 0u);
     for (int i = 0; i < 30; ++i)
     {
-        rest(animal, 167);
+        rest(animal, 168);
         response();
     }
 
-    rest(animal, 167);
+    rest(animal, 168);
     EXPECT_LT(response(), initial);
     rest(animal, 20000);
     EXPECT_GE(response(), initial);
@@ -170,8 +197,8 @@ TEST(Conditioning, RepeatedInputHabituatesAndSpacedTrainingConsolidates)
     for (int j = 0; j < 6; ++j)
     {
         pair(spaced, 1, true, true, false);
-        rapid.advance({}, 33, {.experience = {{1, 1}, 3, 0}});
-        rest(rapid, 67);
+        rapid.advance({}, 32, {.experience = {{1, 1}, 3, 0}});
+        rest(rapid, 68);
     }
 
     EXPECT_GT(spaced.memory().reading().stable, single.memory().reading().stable);
@@ -187,40 +214,63 @@ TEST(Conditioning, GainOnlyInterventionChangesOutputSpikes)
     intact.clear_counts();
     blocked.clear_counts();
     const auto pulses = animal.memory().present({{1, 1}}, intact.step_index());
-    intact.run(33, pulses, &animal.memory());
-    blocked.run(33, pulses);
+    intact.run(32, pulses, &animal.memory());
+    blocked.run(32, pulses);
     const auto &outputs = wiring().mushroom->output;
     EXPECT_LT(intact.spikes(outputs[0][0]) + intact.spikes(outputs[1][0]), blocked.spikes(outputs[0][0]) + blocked.spikes(outputs[1][0]));
     EXPECT_EQ(intact.step_index(), blocked.step_index());
 }
 
-TEST(Conditioning, CheckpointKeysMatchBeforeRestore)
+TEST(Conditioning, ASaveFromAnotherFormatOrGraphIsRefused)
 {
     const auto &graph = fbt::test::data_graph();
     Brain source(graph, 832, wiring());
-    source.advance({}, 34, {0.9, 0.3, true, {{1, 2}, 3, 0}});
+    source.advance({}, 36, {0.9, 0.3, true, {{1, 2}, 3, 0}});
     const auto bytes = Checkpoint::capture(source);
-    for (const auto offset: {4u, 8u, 12u})
+    ASSERT_NE(Checkpoint::restore(graph, wiring(), 832, bytes), nullptr);
+    for (const auto offset: {0u, 4u, 8u, 16u})
     {
         auto foreign = bytes;
         foreign[offset] ^= std::byte{64};
-        EXPECT_FALSE(Checkpoint::restore(graph, wiring(), 832, foreign));
+        EXPECT_EQ(Checkpoint::restore(graph, wiring(), 832, foreign), nullptr) << "byte " << offset;
+    }
+}
+
+TEST(Conditioning, TheSavedLayoutOnlyChangesWithTheMemoryVersion)
+{
+    Brain source(fbt::test::data_graph(), 832, wiring());
+    source.advance({}, 36, {0.9, 0.3, true, {{1, 2}, 3, 0}});
+    const auto traces = wiring().mushroom->cells.size() * 40;
+    const auto cells  = source.network().active_count() * 36;
+    EXPECT_EQ(FBT_MEMORY_VERSION, 1u);
+    EXPECT_EQ(Checkpoint::capture(source).size(), 216 + traces + cells);
+}
+
+TEST(Conditioning, ALearnedCueKeepsItsKenyonCells)
+{
+    Brain animal(fbt::test::data_graph(), 832, wiring());
+    std::uint64_t cells = 0;
+    for (std::uint32_t cue = 1; cue <= 64; ++cue)
+    {
+        auto fresh = animal;
+        for (const auto &pulse: fresh.memory().present({{cue, cue}}, 0))
+        {
+            cells = rng::mix64(cells ^ pulse.neuron);
+        }
     }
 
-    auto expected = bytes;
-    std::fill(expected.begin() + 64, expected.begin() + 80, std::byte{});
-    auto legacy = bytes;
-    legacy.erase(legacy.begin() + 64, legacy.begin() + 80);
-    legacy[4]     = std::byte{2};
-    auto previous = Checkpoint::restore(graph, wiring(), 832, legacy);
-    ASSERT_NE(previous, nullptr);
-    EXPECT_TRUE(Checkpoint::capture(*previous) == expected);
+    EXPECT_EQ(cells, 1623727258526418423u) << "saved memories are stored per cell, so this mapping belongs to the memory version";
+}
 
-    legacy[4]   = std::byte{1};
-    legacy.erase(legacy.begin() + 8, legacy.begin() + 16);
-    auto restored = Checkpoint::restore(graph, wiring(), 832, legacy);
-    ASSERT_NE(restored, nullptr);
-    EXPECT_TRUE(Checkpoint::capture(*restored) == expected);
+TEST(Conditioning, AnOlderSaveTakesEveryUpgradeInOrder)
+{
+    const std::array<Upgrade, 2> steps{append<2>, append<3>};
+    const std::vector saved{std::byte{1}};
+    EXPECT_EQ(upgrade(saved, 1, steps), (std::vector{std::byte{1}, std::byte{2}, std::byte{3}}));
+    EXPECT_EQ(upgrade(saved, 2, steps), (std::vector{std::byte{1}, std::byte{3}}));
+    EXPECT_EQ(upgrade(saved, 3, steps), saved);
+    EXPECT_ANY_THROW(upgrade(saved, 4, steps));
+    EXPECT_ANY_THROW(upgrade(saved, 0, steps));
 }
 
 TEST(Conditioning, ExactCheckpointWithSimultaneousActivityAndMalformedInputs)
@@ -229,7 +279,7 @@ TEST(Conditioning, ExactCheckpointWithSimultaneousActivityAndMalformedInputs)
     Brain source(graph, 429, wiring());
     for (int k = 0; k < 12; ++k)
     {
-        source.advance({31.0, 201.0, -55.0, 0.75}, 33, {0.7, 0.4, true, {{2, 1}, 3, 0}});
+        source.advance({31.0, 201.0, -55.0, 0.75}, 32, {0.7, 0.4, true, {{2, 1}, 3, 0}});
     }
 
     auto bytes    = Checkpoint::capture(source);
@@ -239,11 +289,10 @@ TEST(Conditioning, ExactCheckpointWithSimultaneousActivityAndMalformedInputs)
     for (int k = 0; k < 60; ++k)
     {
         const CrewStimulus probe{0.8, 0.9, false, {{3, 1}, 0, k == 6 ? 2u : 0u}};
-        auto expected = source.advance({}, 33, probe);
-        auto actual   = restored->advance({}, 33, probe);
+        auto expected = source.advance({}, 32, probe);
+        auto actual   = restored->advance({}, 32, probe);
         ASSERT_EQ(actual.approach, expected.approach);
         ASSERT_EQ(actual.thrust, expected.thrust);
-        ASSERT_TRUE(std::ranges::equal(source.network().last_step_spikes(), restored->network().last_step_spikes()));
         ASSERT_TRUE(std::ranges::equal(source.network().counts(), restored->network().counts()));
     }
 
@@ -259,25 +308,33 @@ TEST(Conditioning, ExactCheckpointWithSimultaneousActivityAndMalformedInputs)
     }
 }
 
-TEST(Conditioning, CheckpointRejectsInputWaitingInAnEmptyLane)
+TEST(Conditioning, CheckpointRejectsBrokenCells)
 {
     const auto &graph = fbt::test::data_graph();
     Brain source(graph, 429, wiring());
-    source.advance({}, 33, {0.7, 0.4, true, {{2, 1}, 3, 0}});
-    do
+    source.advance({}, 32, {0.7, 0.4, true, {{2, 1}, 3, 0}});
+    const auto bytes = Checkpoint::capture(source);
+    const auto cells = source.network().active_count();
+    ASSERT_GT(cells, 1u);
+
+    const auto refuses = [&](auto change)
     {
-        source.advance({}, 1);
-    }
-    while (source.network().active_count() % 4 == 0);
+        auto broken = bytes;
+        change(broken);
 
-    const auto &net     = source.network();
-    const auto counted  = static_cast<std::size_t>(std::ranges::count_if(net.counts(), [](auto count) { return count != 0; }));
-    const auto trailing = 8 * std::size_t{net.active_count()} + 4 + (4 + 8 * counted) + (4 + 4 * net.last_step_spikes().size());
+        return Checkpoint::restore(graph, wiring(), 429, broken) == nullptr;
+    };
 
-    auto bytes        = Checkpoint::capture(source);
-    const float input = 9.0f;
-    std::memcpy(bytes.data() + bytes.size() - trailing - sizeof(input), &input, sizeof(input));
-    EXPECT_FALSE(Checkpoint::restore(graph, wiring(), 429, bytes));
+    const auto last = bytes.size() - sizeof(Cell);
+    const auto ids  = bytes.size() - cells * (sizeof(Cell) + sizeof(std::uint32_t));
+    const auto put  = [](std::vector<std::byte> &to, std::size_t offset, auto value) { std::memcpy(to.data() + offset, &value, sizeof(value)); };
+    EXPECT_FALSE(refuses([](auto &) {}));
+    EXPECT_TRUE(refuses([&](auto &broken) { put(broken, last, NAN); }));
+    EXPECT_TRUE(refuses([&](auto &broken) { put(broken, last + offsetof(Cell, state), 0u); }));
+    EXPECT_TRUE(refuses([&](auto &broken) { put(broken, last + offsetof(Cell, state), listed_bit | 7u); }));
+    EXPECT_TRUE(refuses([&](auto &broken) { put(broken, last + offsetof(Cell, spikes), 1u); }));
+    EXPECT_TRUE(refuses([&](auto &broken) { put(broken, ids, graph.neuron_count); }));
+    EXPECT_TRUE(refuses([&](auto &broken) { std::memcpy(broken.data() + ids, broken.data() + ids + 4, 4); }));
 }
 
 TEST(Conditioning, PairedControlsRetentionReversalAndCausalTransfer)
@@ -304,7 +361,7 @@ TEST(Conditioning, PairedControlsRetentionReversalAndCausalTransfer)
         {
             for (auto cue: {a, b})
             {
-                neutral.advance({}, 33, {.experience = {{cue, cue}}});
+                neutral.advance({}, 32, {.experience = {{cue, cue}}});
                 rest(neutral, 5900);
             }
         }
@@ -333,9 +390,9 @@ TEST(Conditioning, PairedControlsRetentionReversalAndCausalTransfer)
         auto exposed        = animal;
         for (int j = 0; j < 100; ++j)
         {
-            exposed.advance({}, 33, {.experience = {{a, b}}});
+            exposed.advance({}, 32, {.experience = {{a, b}}});
             rest(exposed, 200);
-            exposed.advance({}, 33, {.experience = {{b, a}}});
+            exposed.advance({}, 32, {.experience = {{b, a}}});
             rest(exposed, 200);
         }
 

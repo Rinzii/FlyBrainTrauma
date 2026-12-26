@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.28)
 
-project(FlyBrainTrauma VERSION 0.1.7.3 LANGUAGES C CXX)
+project(FlyBrainTrauma VERSION 0.1.8 LANGUAGES C CXX)
 
 if (APPLE)
     set(CMAKE_OSX_DEPLOYMENT_TARGET "27.0")
@@ -30,7 +30,6 @@ find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
 set(FBT_DEPENDENCIES "${CMAKE_CURRENT_BINARY_DIR}/dependencies")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     tools/ci/bootstrap.py
-    assets/dependencies/ccmath.tar.gz
     assets/dependencies/googletest.tar.gz
     assets/dependencies/benchmark.tar.gz
     assets/dependencies/metal-cpp.tar.gz)
@@ -38,7 +37,12 @@ execute_process(COMMAND "${Python3_EXECUTABLE}" -IB "${CMAKE_CURRENT_SOURCE_DIR}
                         --dependencies "${FBT_DEPENDENCIES}"
                 COMMAND_ERROR_IS_FATAL ANY)
 
-add_subdirectory("${FBT_DEPENDENCIES}/ccmath" third_party/ccmath EXCLUDE_FROM_ALL)
+include(FetchContent)
+FetchContent_Declare(ccmath
+    GIT_REPOSITORY https://github.com/Rinzii/ccmath.git
+    GIT_TAG 9362664396d91b44cd6b1b9e368921fb5c857ecd
+    EXCLUDE_FROM_ALL)
+FetchContent_MakeAvailable(ccmath)
 
 set(BUILD_GMOCK OFF)
 set(INSTALL_GTEST OFF)

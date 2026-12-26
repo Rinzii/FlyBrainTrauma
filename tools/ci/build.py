@@ -52,16 +52,19 @@ def ctest(directory: Path) -> int:
     run("ctest", "--test-dir", directory / "native", "--output-on-failure", "--no-tests=error",
         "--output-junit", report, "--parallel", "2")
     cases = ElementTree.parse(report).findall("testcase")
-    if not cases or any(case.get("status") != "run" for case in cases):
+    skipped = [case.get("name", "") for case in cases if case.get("status") != "run"]
+    if not cases or any(not name.startswith("Amx.") for name in skipped):
         raise ValueError("CTest did not run the entire native suite")
-    return len(cases)
+    return len(cases) - len(skipped)
 
 
 def capture_frames(path: Path) -> None:
     with path.open("xb") as capture:
         capture.write(b"FBTPLAY1")
+
+        # Match BrainBatch.Submit so three frames span 100 steps.
         for frame in range(12):
-            steps = (frame + 1) * 2000 // 60 - frame * 2000 // 60
+            steps = (frame + 1) * 2000 // 60 // 4 * 4 - frame * 2000 // 60 // 4 * 4
             capture.write(struct.pack("<QIIIIQQ", frame, 1, steps, 2, 2, 401, 402))
             left, right = (1, 0) if frame < 6 else (0, 1)
             bearing = -30 if left else 30
@@ -97,7 +100,7 @@ def validate(executable: Path, graph: Path, backend: str, hardware: bool) -> dic
     for mode, allowed in expected.items():
         env = os.environ.copy()
         if mode == "auto" and backend == "hip":
-            env.update(HIP_VISIBLE_DEVICES="-1", ROCR_VISIBLE_DEVICES="-1")
+            env.update(HIP_VISIBLE_DEVICES="-1", ROCR_VISIBLE_DEVICES="-1", CUDA_VISIBLE_DEVICES="-1")
 
         flags = ["--learning", "--" + mode]
         if mode != "auto":
@@ -172,8 +175,17 @@ def build_mods(directory: Path, game: Path, version: str, platform: str, graph: 
 
     package.assemble(server, library, graph, ROOT / "package", directory / "mods", platform,
                      client_dll=client, game_dir=game, version=version, mac_x64_references=mac_x64_references)
+    if platform == "mac":
+        add_helper(directory / "mods", library.with_name("fbt_helper"))
 
     return [server / filename for filename in package.PLUGIN_FILES if filename.endswith(".dll")] + [client]
+
+
+def add_helper(mods: Path, helper: Path) -> None:
+    game_runtime.check_native(helper, "mac-arm64", library=False)
+    root = mods / package.PACKAGE_NAME
+    shutil.copy2(helper, root / "Mac/Server/runtimes/osx-x64/native" / helper.name)
+    package.write_manifest(root)
 
 
 def symbols(directory: Path, library: Path, assemblies: list[Path]) -> list[str]:

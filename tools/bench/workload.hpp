@@ -10,7 +10,7 @@ namespace fbt::workload
 {
     inline constexpr std::uint64_t fps = 60;
 
-    inline std::uint64_t steps(std::uint64_t frames) { return frames * fbt::model::steps_per_second / fps; }
+    inline std::uint64_t steps(std::uint64_t frames) { return frames * fbt::model::steps_per_second / fps / fbt::window_steps * fbt::window_steps; }
 
     inline fbt_observation stimulus(std::string_view mode, std::uint64_t frame, std::uint64_t i)
     {

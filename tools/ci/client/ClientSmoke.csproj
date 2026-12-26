@@ -10,6 +10,7 @@
     <Reference Include="BarotraumaCore" HintPath="$(GameDir)/BarotraumaCore.dll" Private="false" />
     <Reference Include="System.Collections.Immutable" HintPath="$(GameDir)/System.Collections.Immutable.dll" Private="false" />
     <Reference Include="System.Reflection.Metadata" HintPath="$(GameDir)/System.Reflection.Metadata.dll" Private="false" />
+    <Reference Include="0Harmony" HintPath="$(GameDir)/0Harmony.dll" Private="false" />
     <Reference Include="FlyBrainTrauma.Client" HintPath="$(ClientDll)" Private="false" />
   </ItemGroup>
 </Project>

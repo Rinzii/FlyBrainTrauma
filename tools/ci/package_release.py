@@ -27,6 +27,7 @@ from test_game_runtime import make_game
 COMMON = {"CCMath.txt", "Reference.txt", "CC-BY-4.0.txt"}
 HIP = {"ROCm-HIP.txt", "ROCm-CLR.txt", "hipBLAS.txt", "hipBLAS-common.txt"}
 METAL = {"Metal-CPP.txt"}
+MAC = {"Azoth-Engine.txt", "corsix-amx.txt"}
 WINDOWS = {"LLVM.txt"}
 LINUX = {"GCC-Runtime.txt"}
 
@@ -151,15 +152,18 @@ def verify_native(path: Path, platform: str, backend: str):
         commands = inspect_binary("xcrun", "vtool", "-show-build", path)
         minimum = [line.split()[1] for line in commands if line.strip().startswith("minos ")]
         require(minimum == ["27.0"], "Expected macOS 27.0 deployment target")
+        if platform == "mac":
+            helper = path.with_name(install.HELPER)
+            game_runtime.check_native(helper, "mac-arm64", library=False)
+            inspect_binary("codesign", "--verify", "--strict", helper)
 
     expected = check_exports.declared(ROOT / "engine/include/fbt.h")
     require(expected and exports == expected, f"Native export mismatch {exports ^ expected}")
     image = path.read_bytes()
     if backend == "metal":
-        require(all(marker in image for marker in (b"fbt_sparse_128", b"fbt_sparse_256", b"fbt_sparse_512", b"fbt_sparse_1024")),
-                "Metal kernel mismatch")
+        require(all(marker in image for marker in (b"fbt_open", b"fbt_advance", b"fbt_deliver", b"fbt_settle")), "Metal kernel mismatch")
     else:
-        for marker in (b"hipblasSgemm", b"gfx1030", b"fbt_sparse_256", b"fbt_sparse_512", b"fbt_sparse_1024"):
+        for marker in (b"hipblasSgemm", b"gfx1030", b"fbt_advance_256", b"fbt_advance_512", b"fbt_advance_1024"):
             require((marker in image) == (backend == "hip"), "HIP kernel mismatch")
 
 
@@ -172,6 +176,8 @@ def validate_mod(mods: Path, build: dict, digests: dict) -> Path:
     assemblies = {f"{server}/FlyBrainTrauma.dll", f"{server}/FlyBrainTrauma.Core.dll", client}
     deps = f"{server}/FlyBrainTrauma.deps.json"
     names = assemblies | {f"{server}/{native}", graph, deps, "FlyBrainTrauma/filelist.xml", "FlyBrainTrauma/PluginInfo.xml"}
+    if platform == "mac":
+        names.add(f"{server}/runtimes/{rid}/native/{install.HELPER}")
     require(digests.keys() == names, "Unexpected or missing mod files")
 
     require(digests[graph] == bootstrap.GRAPH_SHA256 and
@@ -220,7 +226,7 @@ def symbol_files(source: Path, build: dict) -> dict:
 
 
 def required_licenses(build: dict) -> set:
-    platform = {"linux": LINUX, "windows": WINDOWS}.get(build["evidence"]["platform"], set())
+    platform = {"linux": LINUX, "windows": WINDOWS, "mac": MAC, "mac-arm64": MAC}[build["evidence"]["platform"]]
     runtime = {"hip": HIP, "metal": METAL}.get(build["backend"], set())
     return COMMON | platform | runtime
 
@@ -229,7 +235,7 @@ def documents(build: dict) -> dict:
     release = ROOT / "release"
     install.plain(release)
     notices = install.hashes(release / "licenses")
-    require(required_licenses(build) <= notices.keys() <= COMMON | HIP | METAL | WINDOWS | LINUX,
+    require(required_licenses(build) <= notices.keys() <= COMMON | HIP | METAL | MAC | WINDOWS | LINUX,
             "Missing or unexpected third-party licenses")
 
     paths = {"README.md": ROOT / "README.md", "LICENSE": ROOT / "LICENSE", "NOTICE": release / "NOTICE"}
@@ -253,6 +259,10 @@ def notices(files: dict) -> dict:
             or name in ("LICENSE", "NOTICE")}
 
 
+def file_mode(name: str) -> int:
+    return 0o755 if name.endswith(("/install.sh", "/" + install.HELPER)) else 0o644
+
+
 def archive(directory: Path, stem: str, files: dict, build: dict) -> Path:
     files = files | {"build.json": (json.dumps(build, indent=2, sort_keys=True) + "\n").encode()}
     files["SHA256SUMS"] = checksum(files)
@@ -263,7 +273,7 @@ def archive(directory: Path, stem: str, files: dict, build: dict) -> Path:
                 tarfile.open(fileobj=gzip_stream, mode="w") as output:
             for name, content in members.items():
                 info = tarfile.TarInfo(name)
-                info.mode = 0o755 if name.endswith("/install.sh") else 0o644
+                info.mode = file_mode(name)
                 info.size = len(content)
                 output.addfile(info, io.BytesIO(content))
         with tarfile.open(path) as packed:
@@ -276,7 +286,7 @@ def archive(directory: Path, stem: str, files: dict, build: dict) -> Path:
             for name, content in members.items():
                 info = zipfile.ZipInfo(name)
                 info.create_system = 3
-                info.external_attr = (stat.S_IFREG | (0o755 if name.endswith("/install.sh") else 0o644)) << 16
+                info.external_attr = (stat.S_IFREG | file_mode(name)) << 16
                 output.writestr(info, content, compress_type=zipfile.ZIP_DEFLATED)
         with zipfile.ZipFile(path) as packed:
             require(packed.namelist() == list(members), "Unexpected zip members")

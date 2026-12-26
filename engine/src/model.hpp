@@ -1,9 +1,12 @@
 #pragma once
 
+#include "neuron.hpp"
+
+#include <ccmath/math/basic/max.hpp>
+#include <ccmath/math/basic/min.hpp>
 #include <ccmath/math/expo/exp.hpp>
 #include <ccmath/math/nearest/floor.hpp>
 
-#include <algorithm>
 #include <cstdint>
 
 namespace fbt::model
@@ -23,12 +26,10 @@ namespace fbt::model
     inline constexpr float v_reset      = -52.0f;
     inline constexpr float idle_epsilon = 0.02f;
 
-    constexpr std::int32_t round_steps(double ms) { return std::max(1, static_cast<std::int32_t>(ccm::floor(ms / dt_ms + 0.5))); }
+    constexpr std::int32_t round_steps(double ms) { return ccm::max(1, static_cast<std::int32_t>(ccm::floor(ms / dt_ms + 0.5))); }
 
     inline constexpr std::int32_t delay_steps      = round_steps(configured_delay_ms);
     inline constexpr std::int32_t refractory_steps = round_steps(configured_refractory_ms);
-    // One extra slot so a step never reads the slot it writes.
-    inline constexpr std::int32_t delay_slots      = delay_steps + 1;
 
     inline constexpr float membrane_decay = static_cast<float>(ccm::exp(-dt_ms / tau_membrane_ms));
     inline constexpr float synaptic_decay = static_cast<float>(ccm::exp(-dt_ms / tau_synapse_ms));
@@ -37,6 +38,17 @@ namespace fbt::model
         static_cast<float>((tau_synapse_ms / (tau_membrane_ms - tau_synapse_ms)) * (ccm::exp(-dt_ms / tau_membrane_ms) - ccm::exp(-dt_ms / tau_synapse_ms)));
     inline constexpr float weight_per_synapse = static_cast<float>(weight_per_synapse_mv * gain);
 
+    static_assert(v_reset == v_rest);
+
+    inline constexpr Dynamics dynamics{.threshold = v_threshold - v_rest,
+        .quiet                                    = idle_epsilon,
+        .faint                                    = 1.0e-15f,
+        .membrane_decay                           = membrane_decay,
+        .synaptic_decay                           = synaptic_decay,
+        .coupling                                 = synaptic_coupling,
+        .weight                                   = weight_per_synapse / static_cast<float>(whole_synapse),
+        .refractory                               = refractory_steps};
+
     // Per step Bernoulli chance for a Poisson rate. Rates past 2 kHz saturate.
-    constexpr float spike_probability(double rate_hz) { return static_cast<float>(std::min(1.0, std::max(0.0, rate_hz) * dt_ms / 1000.0)); }
+    constexpr float spike_probability(double rate_hz) { return static_cast<float>(ccm::min(1.0, ccm::max(0.0, rate_hz) * dt_ms / 1000.0)); }
 }

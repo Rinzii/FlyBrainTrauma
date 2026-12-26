@@ -30,46 +30,32 @@ public readonly record struct BrainIdentity(Guid Server, Guid Campaign, Guid Cha
     }
 }
 
-internal readonly record struct ArchiveEntry(byte[] State, long Sequence, long Basis, int Bytes, bool Recovered = false, Version? Producer = null);
+internal readonly record struct ArchiveEntry(byte[] State, long Sequence, long Basis, int Bytes, Version Producer, bool Recovered = false);
 
 internal sealed class BrainArchive
 {
     private const int Maximum = 32 * 1024 * 1024;
-    private const int LegacyHeader = 84;
-    private const int Header = LegacyHeader + 16;
+    private const int Header = 96;
     private const int Digest = 32;
     private const int CheckpointEvery = 6;
+    private static ReadOnlySpan<byte> Magic => "FBTBRAIN"u8;
+    internal static readonly Version Release = typeof(BrainArchive).Assembly.GetName().Version!;
     private readonly BrainIdentity id;
-    private readonly MemoryKey? key;
-    private readonly BrainArchive? previous;
+    private readonly uint format;
     private readonly string directory;
     private readonly string committed;
     private readonly string removed;
     internal string ExportPath { get; }
 
-    internal BrainArchive(string root, BrainIdentity id, MemoryKey? key = null)
-        : this(id, Path.Combine(root, id.Server.ToString("N"), id.Campaign.ToString("N")), key ?? MemoryKey.Current)
-    {
-    }
-
-    private BrainArchive(BrainIdentity id, string campaign, MemoryKey? key)
+    internal BrainArchive(string root, BrainIdentity id, uint format = AbiCheck.ExpectedMemoryVersion)
     {
         this.id = id;
-        this.key = key;
-        if (key is { } version)
-        {
-            if (version.ReadsLegacy)
-            {
-                previous = new BrainArchive(id, campaign, null);
-            }
-
-            campaign = version.DirectoryName(campaign);
-        }
-
-        directory = Path.Combine(campaign, id.Character.ToString("N"));
+        this.format = format;
+        string saves = Path.Combine(root, id.Server.ToString("N"), id.Campaign.ToString("N"), "saves");
+        directory = Path.Combine(saves, id.Character.ToString("N"));
         committed = directory + ".generation";
         removed = directory + ".removed";
-        ExportPath = Path.Combine(campaign, "exports", id.Character.ToString("N") + ".fbt");
+        ExportPath = Path.Combine(saves, "exports", id.Character.ToString("N") + ".fbt");
     }
 
     private static string Number(long number) => number.ToString("D18", CultureInfo.InvariantCulture);
@@ -90,8 +76,7 @@ internal sealed class BrainArchive
 
     private long Epoch => Directory.Exists(directory)
         ? Numbers(Directory.EnumerateDirectories(directory)).DefaultIfEmpty().Max()
-        : previous?.Epoch ?? 0;
-
+        : 0;
 
     private long[] Sequences(long epoch) => Directory.Exists(Generation(epoch))
         ? Numbers(Directory.EnumerateFiles(Generation(epoch), "*.fbt")).OrderDescending().ToArray()
@@ -130,15 +115,23 @@ internal sealed class BrainArchive
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         string stage = path + "." + Guid.NewGuid().ToString("N") + ".pending";
-        using (var file = new FileStream(stage, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        try
         {
-            file.Write(header);
-            file.Write(digest);
-            file.Write(compressed);
-            file.Flush(flushToDisk: true);
-        }
+            using (var file = new FileStream(stage, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                file.Write(header);
+                file.Write(digest);
+                file.Write(compressed);
+                file.Flush(flushToDisk: true);
+            }
 
-        File.Move(stage, path, overwrite: true);
+            File.Move(stage, path, overwrite: true);
+        }
+        catch
+        {
+            File.Delete(stage);
+            throw;
+        }
     }
 
     internal ArchiveEntry Save(byte[] state, bool export = false, bool checkpoint = false)
@@ -156,10 +149,11 @@ internal sealed class BrainArchive
         byte[] compressed = Compress(state);
         if (!export && !checkpoint && sequences.Length > 0 && (sequence - 1) % CheckpointEvery != 0)
         {
-            if (TryLatest(epoch, sequences) is { Recovered: false } previous)
+            if (TryLatest(epoch, sequences) is { Recovered: false } latest)
             {
-                long reference = previous.Basis == 0 ? previous.Sequence : previous.Basis;
-                byte[] baseline = previous.Basis == 0 ? previous.State : Read(FileName(epoch, reference), epoch, reference, true).State;
+                // Use the last full save so we only need two files to restore a delta.
+                long reference = latest.Basis == 0 ? latest.Sequence : latest.Basis;
+                byte[] baseline = latest.Basis == 0 ? latest.State : Read(FileName(epoch, reference), epoch, reference, true).State;
                 byte[] change = state.AsSpan().ToArray();
                 Difference(change, baseline);
                 byte[] delta = Compress(change);
@@ -172,13 +166,14 @@ internal sealed class BrainArchive
         }
 
         Span<byte> header = stackalloc byte[Header];
-        "FBTMEM03"u8.CopyTo(header);
-        key!.Value.Write(header[LegacyHeader..]);
-        id.Write(header[8..]);
-        BinaryPrimitives.WriteInt64LittleEndian(header[56..], epoch);
-        BinaryPrimitives.WriteInt64LittleEndian(header[64..], sequence);
-        BinaryPrimitives.WriteInt64LittleEndian(header[72..], basis);
-        BinaryPrimitives.WriteInt32LittleEndian(header[80..], state.Length);
+        Magic.CopyTo(header);
+        BinaryPrimitives.WriteUInt32LittleEndian(header[8..], format);
+        BinaryPrimitives.WriteInt32LittleEndian(header[12..], state.Length);
+        WriteRelease(header[16..]);
+        id.Write(header[24..]);
+        BinaryPrimitives.WriteInt64LittleEndian(header[72..], epoch);
+        BinaryPrimitives.WriteInt64LittleEndian(header[80..], sequence);
+        BinaryPrimitives.WriteInt64LittleEndian(header[88..], basis);
         string path = export ? ExportPath : FileName(epoch, sequence);
         Publish(path, header, Checksum(header, state), compressed);
         var saved = Read(path, epoch, sequence, export);
@@ -194,6 +189,18 @@ internal sealed class BrainArchive
 
         return saved;
     }
+
+    private static void WriteRelease(Span<byte> bytes)
+    {
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes, checked((ushort)Release.Major));
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes[2..], checked((ushort)Release.Minor));
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes[4..], checked((ushort)Release.Build));
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes[6..], checked((ushort)Release.Revision));
+    }
+
+    private static Version ReadRelease(ReadOnlySpan<byte> bytes) =>
+        new(BinaryPrimitives.ReadUInt16LittleEndian(bytes), BinaryPrimitives.ReadUInt16LittleEndian(bytes[2..]),
+            BinaryPrimitives.ReadUInt16LittleEndian(bytes[4..]), BinaryPrimitives.ReadUInt16LittleEndian(bytes[6..]));
 
     private void Trim(long epoch, long[] sequences, long basis)
     {
@@ -231,14 +238,7 @@ internal sealed class BrainArchive
         long epoch = Epoch;
         if (import)
         {
-            return previous != null && !File.Exists(ExportPath) && epoch == previous.Epoch
-                ? previous.Load(import: true)
-                : Read(ExportPath, epoch, 0, true);
-        }
-
-        if (previous != null && !Directory.Exists(directory) && !File.Exists(committed))
-        {
-            return previous.Load(exact: exact);
+            return Read(ExportPath, epoch, 0, true);
         }
 
         long[] sequences = Sequences(epoch);
@@ -246,16 +246,15 @@ internal sealed class BrainArchive
         {
             using var marker = File.OpenRead(committed);
             Span<byte> bytes = stackalloc byte[24];
-            if (marker.Length is not (8 or 24))
+            if (marker.Length != bytes.Length)
             {
                 throw new InvalidDataException("Damaged checkpoint generation");
             }
 
-            marker.ReadExactly(bytes[..(int)marker.Length]);
+            marker.ReadExactly(bytes);
             long generation = BinaryPrimitives.ReadInt64LittleEndian(bytes);
-            if (generation != epoch || sequences.Length == 0 || marker.Length == 24 &&
-                (BinaryPrimitives.ReadUInt64LittleEndian(bytes[16..]) != id.Seed ||
-                exact && BinaryPrimitives.ReadInt64LittleEndian(bytes[8..]) > sequences[0]))
+            if (generation != epoch || sequences.Length == 0 || BinaryPrimitives.ReadUInt64LittleEndian(bytes[16..]) != id.Seed ||
+                exact && BinaryPrimitives.ReadInt64LittleEndian(bytes[8..]) > sequences[0])
             {
                 throw new InvalidDataException("Expected checkpoint generation is missing");
             }
@@ -297,27 +296,31 @@ internal sealed class BrainArchive
         }
 
         using var file = File.OpenRead(path);
-        if (file.Length <= (key == null ? LegacyHeader : Header) + Digest || file.Length > Maximum * 2)
+        if (file.Length <= Header + Digest || file.Length > Maximum * 2)
         {
             throw new InvalidDataException("Invalid checkpoint length");
         }
 
-        Span<byte> header = stackalloc byte[key == null ? LegacyHeader : Header];
+        Span<byte> header = stackalloc byte[Header];
         file.ReadExactly(header);
-        bool fullOnly = header[..8].SequenceEqual("FBTMEM01"u8);
-        if (key == null ? !fullOnly && !header[..8].SequenceEqual("FBTMEM02"u8) : !header[..8].SequenceEqual("FBTMEM03"u8))
+        if (!header.StartsWith(Magic))
         {
-            throw new InvalidDataException("Unsupported checkpoint schema");
+            throw new InvalidDataException("Not a saved fly brain");
         }
 
-        Version? producer = key?.Check(header[LegacyHeader..]);
+        Version producer = ReadRelease(header[16..]);
+        if (BinaryPrimitives.ReadUInt32LittleEndian(header[8..]) > format)
+        {
+            throw new NotSupportedException($"A newer version of FlyBrainTrauma saved this brain ({producer})");
+        }
+
         Span<byte> identity = stackalloc byte[48];
         id.Write(identity);
-        long basis = BinaryPrimitives.ReadInt64LittleEndian(header[72..]);
-        int size = BinaryPrimitives.ReadInt32LittleEndian(header[80..]);
-        if (!header[8..56].SequenceEqual(identity) || BinaryPrimitives.ReadInt64LittleEndian(header[56..]) != epoch ||
-            BinaryPrimitives.ReadInt64LittleEndian(header[64..]) != sequence || size <= 0 || size > Maximum ||
-            basis < 0 || basis != 0 && (fullOnly || full || basis >= sequence))
+        int size = BinaryPrimitives.ReadInt32LittleEndian(header[12..]);
+        long basis = BinaryPrimitives.ReadInt64LittleEndian(header[88..]);
+        if (!header[24..72].SequenceEqual(identity) || BinaryPrimitives.ReadInt64LittleEndian(header[72..]) != epoch ||
+            BinaryPrimitives.ReadInt64LittleEndian(header[80..]) != sequence || size <= 0 || size > Maximum ||
+            basis < 0 || basis != 0 && (full || basis >= sequence))
         {
             throw new InvalidDataException("Mismatched identity, generation or checkpoint header");
         }
@@ -344,7 +347,7 @@ internal sealed class BrainArchive
             throw new InvalidDataException("Checkpoint checksum mismatch");
         }
 
-        return new ArchiveEntry(state, sequence, basis, (int)file.Length, Producer: producer);
+        return new ArchiveEntry(state, sequence, basis, (int)file.Length, producer);
     }
 
     internal void Reset()
@@ -352,12 +355,6 @@ internal sealed class BrainArchive
         EnsureAlive();
         long next = checked(Epoch + 1);
         Directory.CreateDirectory(Generation(next));
-        PurgeBefore(next);
-        previous?.PurgeBefore(long.MaxValue);
-    }
-
-    private void PurgeBefore(long next)
-    {
         if (File.Exists(committed))
         {
             File.Delete(committed);
@@ -366,11 +363,6 @@ internal sealed class BrainArchive
         if (File.Exists(ExportPath))
         {
             File.Delete(ExportPath);
-        }
-
-        if (!Directory.Exists(directory))
-        {
-            return;
         }
 
         foreach (long epoch in Numbers(Directory.EnumerateDirectories(directory)))
@@ -394,7 +386,7 @@ internal sealed class BrainArchive
 
     private void EnsureAlive()
     {
-        if (File.Exists(removed) || previous != null && File.Exists(previous.removed))
+        if (File.Exists(removed))
         {
             throw new InvalidDataException("This brain has been permanently removed");
         }
@@ -405,7 +397,6 @@ internal sealed class BrainArchive
         Span<byte> identity = stackalloc byte[48];
         id.Write(identity);
         Publish(removed, identity, default, default);
-        previous?.PurgeBefore(long.MaxValue);
         File.Delete(committed);
         if (Directory.Exists(directory))
         {

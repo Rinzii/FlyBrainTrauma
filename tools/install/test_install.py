@@ -47,6 +47,8 @@ def make_package(root: Path, target: str, version: str = "0.1.7", *, backend: st
     shutil.copy2(SCRIPTS / "game_runtime.py", root / "game_runtime.py")
     server = root / "FlyBrainTrauma" / folder / "Server"
     put(server / "runtimes" / rid / "native" / filename, native_image(platform))
+    if platform == "mac":
+        put(server / "runtimes" / rid / "native" / install.HELPER, native_image("mac-arm64", library=False))
     put(server / "FlyBrainTrauma.Core.dll", f"core {version}")
     put(server / "FlyBrainTrauma.deps.json", "{}")
     put(root / "FlyBrainTrauma/Data/malecns-v1.0.fbg", f"graph {version}")
@@ -180,7 +182,7 @@ class InstallerTests(unittest.TestCase):
                 self.assertIn("FBT_BACKEND=cpu", text)
                 self.assertNotIn("HIP 6", text)
                 self.assertEqual("does not include hip" in text, requested == "hip")
-                self.assertEqual("cpu, auto, metal or hip" in text, requested == "unsupported")
+                self.assertEqual("cpu, auto, metal, cuda or hip" in text, requested == "unsupported")
         with patch.dict(os.environ, {"FBT_BACKEND": "metal"}), contextlib.redirect_stdout(io.StringIO()) as output:
             install.backend_info({"backend": "cpu"})
             self.assertIn("CPU only", output.getvalue())
@@ -254,6 +256,22 @@ class InstallerTests(unittest.TestCase):
         sign(self.root)
         with self.assertRaisesRegex(install.InstallError, "backend"):
             self.invoke("--verify-only")
+
+    def test_mac_package_needs_an_arm64_helper(self):
+        root = self.temp / "mac"
+        make_package(root, "macos-x64")
+        build = json.loads((root / "build.json").read_text())
+        runtime = install.runtime_module(root)
+        install.verify_layout(root, build, runtime)
+
+        helper = root / "FlyBrainTrauma/Mac/Server/runtimes/osx-x64/native" / install.HELPER
+        put(helper, native_image("mac", library=False))
+        with self.assertRaises(install.InstallError):
+            install.verify_layout(root, build, runtime)
+
+        helper.unlink()
+        with self.assertRaises((install.InstallError, OSError)):
+            install.verify_layout(root, build, runtime)
 
     def test_custom_and_legacy_vdf_library_discovery(self):
         steam = self.temp / "Steam"

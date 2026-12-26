@@ -6,6 +6,7 @@
 #include "gpu_batch.hpp"
 #include "graph.hpp"
 #include "host_budget.hpp"
+#include "ticket.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -31,6 +32,7 @@ namespace fbt
         std::vector<std::byte> bytes;
         std::unique_ptr<Brain> replacement;
         bool loading = false;
+        const std::uint64_t ticket = next_ticket();
     };
 
     class Engine
@@ -50,6 +52,7 @@ namespace fbt
         fbt_status release_brain(std::uint64_t brain_id);
         fbt_status reset(std::optional<std::uint64_t> brain_id);
         fbt_status mute(std::uint64_t brain_id, bool muted);
+        fbt_status rouse(std::uint64_t brain_id);
         fbt_status frame_begin(const fbt_frame_header &header, fbt_observation **records, std::uint32_t *capacity, bool wait = false);
         fbt_status frame_submit(std::uint32_t count);
         fbt_status experiences(fbt_experience **records);
@@ -60,6 +63,7 @@ namespace fbt
         fbt_status poll(const fbt_command **records, std::uint32_t *count, fbt_poll_status *status);
         fbt_status release_commands();
         bool stop(std::uint32_t timeout_ms);
+        void wait_past(std::uint64_t steps);
         fbt_status stats(fbt_stats &reading);
         void worker_detail(char *detail, std::uint32_t capacity);
         fbt_device device();
@@ -85,8 +89,11 @@ namespace fbt
             ~Slot() { end_trace(); }
 
             bool slice_muted            = false;
-            // Atomic because process reads it outside the lock.
+
+            // We read both flags without holding m_mutex when preparing a slice.
             std::atomic<bool> muted{false};
+            std::atomic<bool> roused{false};
+
             bool released                      = false;
             std::uint64_t first_step           = 0;
             std::uint64_t sequence             = 0;
@@ -151,12 +158,13 @@ namespace fbt
         std::chrono::steady_clock::time_point m_last_cpu;
         std::deque<Transfer> m_transfers;
 
-        // Shared with the worker under m_mutex except frame records owned through the ring indices.
+        // m_mutex protects the ring indices. The caller can fill the tail while the worker reads the head.
         std::mutex m_mutex;
         std::condition_variable m_wake;
         std::condition_variable m_idle;
         std::condition_variable m_space;
         std::condition_variable m_exited_signal;
+        std::condition_variable m_progress;
         std::vector<Frame> m_frames;
         std::size_t m_head = 0;
         std::size_t m_size = 0;

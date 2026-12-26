@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import package_release as release
 import bootstrap
+import build as builder
 import game_runtime
 import install
 import package
@@ -68,6 +69,10 @@ class PackageFixture(unittest.TestCase):
         mods = self.source / "mods"
         package.assemble(self.root, self.native, self.graph, release.ROOT / "package", mods, self.platform,
                          client_dll=self.root / "FlyBrainTrauma.Client.dll")
+        if self.platform == "mac":
+            helper = self.root / install.HELPER
+            helper.write_bytes(native_image("mac-arm64", library=False))
+            builder.add_helper(mods, helper)
         self.evidence_file()
         return release.metadata(self.source, self.version, "uncommitted", True)
 
@@ -124,7 +129,7 @@ class ReleaseTests(PackageFixture):
         self.evidence_file()
         build = release.metadata(self.source, self.version, "a" * 64, False)
         self.assertEqual(build["backend"], "metal")
-        self.assertIn("Metal-CPP.txt", release.required_licenses(build))
+        self.assertLessEqual({"Metal-CPP.txt", "Azoth-Engine.txt", "corsix-amx.txt"}, release.required_licenses(build))
         self.assertFalse(build["evidence"]["hardware"])
 
     def test_metal_dispatch(self):
@@ -148,12 +153,13 @@ class ReleaseTests(PackageFixture):
 
     def test_metal_deployment_target_and_frameworks(self):
         image = self.root / "native.dylib"
-        image.write_bytes(native_image("mac") + b"fbt_sparse_128 fbt_sparse_256 fbt_sparse_512 fbt_sparse_1024")
+        image.write_bytes(native_image("mac") + b"fbt_open fbt_advance fbt_deliver fbt_settle")
         dylibs = ["native.dylib:", "@rpath/libfbt.dylib", "/usr/lib/libc++.1.dylib", "/usr/lib/libSystem.B.dylib"]
         frameworks = ["/System/Library/Frameworks/Metal.framework/Versions/A/Metal", "/usr/lib/libobjc.A.dylib"]
         exports = release.check_exports.declared(release.ROOT / "engine/include/fbt.h")
+        (self.root / install.HELPER).write_bytes(native_image("mac-arm64", library=False))
         with patch.object(release.check_exports, "exported", return_value=exports), \
-                patch.object(release, "inspect_binary", side_effect=[dylibs + frameworks, ["minos 27.0"]]):
+                patch.object(release, "inspect_binary", side_effect=[dylibs + frameworks, ["minos 27.0"], []]):
             release.verify_native(image, "mac", "metal")
         for readings in ([dylibs], [dylibs + frameworks, ["minos 26.0"]]):
             with patch.object(release.check_exports, "exported", return_value=exports), \
@@ -212,7 +218,7 @@ class ReleaseTests(PackageFixture):
         for target in install.TARGETS:
             stem = "FlyBrainTrauma-v" + self.version + "-" + target
             archives = []
-            files = {"install.sh": b"shell", "NOTICE": b"license"}
+            files = {"install.sh": b"shell", "NOTICE": b"license", "native/fbt_helper": b"helper"}
             for run in ("first", "second"):
                 destination = self.root / run / target
                 destination.mkdir(parents=True)
@@ -225,6 +231,7 @@ class ReleaseTests(PackageFixture):
             else:
                 with zipfile.ZipFile(archives[0]) as packed:
                     self.assertEqual(packed.getinfo(stem + "/install.sh").external_attr >> 16 & 0o777, 0o755)
+                    self.assertEqual(packed.getinfo(stem + "/native/fbt_helper").external_attr >> 16 & 0o777, 0o755)
                     self.assertEqual(packed.getinfo(stem + "/NOTICE").date_time, (1980, 1, 1, 0, 0, 0))
 
     def test_installer_upgrade_and_rollback(self):

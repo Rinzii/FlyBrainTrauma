@@ -2,103 +2,81 @@
 
 namespace fbt::gpu
 {
-    template<uint32_t Threads>
     struct SimdGroup
     {
-        static constant constexpr uint32_t width = Threads;
         uint32_t lane;
+        uint32_t width;
 
-        void sync() const
+        uint32_t pad(uint32_t count) const { return (count + 31) / 32 * 32; }
+        bool any(bool value) const { return metal::simd_any(value); }
+        void sync() const { metal::threadgroup_barrier(metal::mem_flags::mem_device); }
+
+        void add(device int32_t &slot, int32_t amount) const
         {
-            metal::threadgroup_barrier(metal::mem_flags::mem_threadgroup | metal::mem_flags::mem_device);
+            metal::atomic_fetch_add_explicit(reinterpret_cast<device metal::atomic_int *>(&slot), amount, metal::memory_order_relaxed);
         }
 
-        void sync_tile() const
+        uint32_t merge(device uint32_t &word, uint32_t bits) const
         {
-            metal::threadgroup_barrier(metal::mem_flags::mem_threadgroup);
+            device auto *shared = reinterpret_cast<device metal::atomic_uint *>(&word);
+            const auto before   = metal::atomic_load_explicit(shared, metal::memory_order_relaxed);
+
+            return (before & bits) == bits ? before : metal::atomic_fetch_or_explicit(shared, bits, metal::memory_order_relaxed);
         }
 
-        Prefix scan(threadgroup uint32_t *sums, uint32_t value) const
+        uint32_t reserve(device uint32_t &length, uint32_t count) const
         {
-            const auto prefix = metal::simd_prefix_inclusive_sum(value);
-            const auto group = lane / 32;
-            sync();
-
-            if (lane % 32 == 31)
+            const auto total = metal::simd_sum(count);
+            uint32_t place   = 0;
+            if (total != 0 && metal::simd_is_first())
             {
-                sums[group] = prefix;
+                place = metal::atomic_fetch_add_explicit(reinterpret_cast<device metal::atomic_uint *>(&length), total, metal::memory_order_relaxed);
             }
 
-            sync_tile();
-            const auto index = lane % 32;
-            const auto subtotal = metal::simd_prefix_inclusive_sum(index < width / 32 ? sums[index] : 0u);
-            const auto previous = metal::simd_shuffle(subtotal, static_cast<ushort>((group + 31) % 32));
-            const auto total = metal::simd_broadcast(subtotal, 31);
-            return {prefix - value + (group == 0 ? 0 : previous), total};
-        }
-
-        Prefix flags(threadgroup uint32_t *sums, bool a, bool b) const
-        {
-            return scan(sums, static_cast<uint32_t>(a) | (static_cast<uint32_t>(b) << 16));
+            return metal::simd_broadcast_first(place) + metal::simd_prefix_exclusive_sum(count);
         }
     };
 
-    template<uint32_t Width, Pass pass>
-    kernel void advance(device const Circuit &graph [[buffer(0)]],
-                        device const uint8_t *input [[buffer(1)]],
-                        device uint8_t *output [[buffer(2)]],
-                        uint32_t index [[threadgroup_position_in_grid]],
-                        uint32_t lane [[thread_index_in_threadgroup]])
+    inline Kernel<SimdGroup> kernel_for(device const Circuit &graph, device const uint8_t *input, device uint8_t *output, uint32_t brain, SimdGroup group)
     {
-        threadgroup Scratch<Width> tile;
-        const device auto *job = reinterpret_cast<device const Job *>(input + index * graph.input_stride);
-        const device auto *gains = reinterpret_cast<device const float *>(job + 1);
-        const device auto *drives = reinterpret_cast<device const Drive *>(gains + graph.gains);
-        device auto *counters = reinterpret_cast<device Counters *>(output + index * graph.output_stride);
-
-        Kernel<SimdGroup<Width>> brain{{lane}, tile, graph, state(job->storage, graph.neurons), job->plastic ? gains : nullptr, pass == Pass::Step ? *counters : job->before};
-        device auto *readings = reinterpret_cast<device uint32_t *>(counters + 1);
-        if constexpr (pass == Pass::Start)
-        {
-            brain.start(*job, drives);
-        }
-        else if constexpr (pass == Pass::Step)
-        {
-            brain.step(*job, drives, readings);
-        }
-        else
-        {
-            brain.run(*job, drives, readings);
-        }
-
-        if (lane == 0)
-        {
-            *counters = brain.count;
-        }
+        return {group, graph, *reinterpret_cast<device const Job *>(input + brain * graph.input_stride), *reinterpret_cast<device Counters *>(output + brain * graph.output_stride)};
     }
 
-    [[host_name("fbt_integrate")]] kernel void fbt_integrate(device const Circuit &graph [[buffer(0)]],
-                              device const uint8_t *input [[buffer(1)]],
-                              device const uint8_t *output [[buffer(2)]],
-                              uint2 tid [[thread_position_in_grid]],
-                              uint2 size [[threads_per_grid]])
+    [[host_name("fbt_open")]] kernel void fbt_open(device const Circuit &graph [[buffer(0)]],
+                                                   device const uint8_t *input [[buffer(1)]],
+                                                   device uint8_t *output [[buffer(2)]],
+                                                   uint2 at [[thread_position_in_grid]],
+                                                   uint2 grid [[threads_per_grid]])
     {
-        const device auto *job = reinterpret_cast<device const Job *>(input + tid.y * graph.input_stride);
-        const device auto *counters = reinterpret_cast<device const Counters *>(output + tid.y * graph.output_stride);
-        const auto in = static_cast<uint32_t>((job->step + counters->offset) % ring);
-        Integration{graph, state(job->storage, graph.neurons)}.sweep(tid.x, size.x, counters->active, in);
+        kernel_for(graph, input, output, at.y, {at.x, grid.x}).open();
     }
 
-#define FBT_PASS(N, NAME, STAGE) \
-    template [[host_name("fbt_" #NAME "_" #N)]] kernel void advance<N, Pass::STAGE>(device const Circuit &, device const uint8_t *, device uint8_t *, uint32_t, uint32_t);
+    [[host_name("fbt_advance")]] kernel void fbt_advance(device const Circuit &graph [[buffer(0)]],
+                                                         device const uint8_t *input [[buffer(1)]],
+                                                         device uint8_t *output [[buffer(2)]],
+                                                         device const uint32_t &window [[buffer(3)]],
+                                                         uint2 at [[thread_position_in_grid]],
+                                                         uint2 grid [[threads_per_grid]])
+    {
+        kernel_for(graph, input, output, at.y, {at.x, grid.x}).advance(window);
+    }
 
-#define FBT_WIDTH(N) \
-    FBT_PASS(N, sparse, Sparse) \
-    FBT_PASS(N, start, Start) \
-    FBT_PASS(N, step, Step)
+    [[host_name("fbt_deliver")]] kernel void fbt_deliver(device const Circuit &graph [[buffer(0)]],
+                                                         device const uint8_t *input [[buffer(1)]],
+                                                         device uint8_t *output [[buffer(2)]],
+                                                         device const uint32_t &window [[buffer(3)]],
+                                                         uint2 at [[thread_position_in_grid]],
+                                                         uint2 grid [[threads_per_grid]])
+    {
+        kernel_for(graph, input, output, at.y, {at.x, grid.x}).deliver(window);
+    }
 
-    FBT_WIDTH(128)
-    FBT_WIDTH(256)
-    FBT_WIDTH(512)
-    FBT_WIDTH(1024)
+    [[host_name("fbt_settle")]] kernel void fbt_settle(device const Circuit &graph [[buffer(0)]],
+                                                       device const uint8_t *input [[buffer(1)]],
+                                                       device uint8_t *output [[buffer(2)]],
+                                                       uint2 at [[thread_position_in_grid]],
+                                                       uint2 grid [[threads_per_grid]])
+    {
+        kernel_for(graph, input, output, at.y, {at.x, grid.x}).settle();
+    }
 }

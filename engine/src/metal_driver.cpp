@@ -3,6 +3,8 @@
 #define NS_PRIVATE_IMPLEMENTATION
 #define MTL_PRIVATE_IMPLEMENTATION
 #define CA_PRIVATE_IMPLEMENTATION
+#include <ccmath/ext/clamp.hpp>
+
 #include <Foundation/Foundation.hpp>
 #include <Metal/Metal.hpp>
 #include <QuartzCore/QuartzCore.hpp>
@@ -14,6 +16,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <numeric>
 #include <semaphore>
 #include <stdexcept>
 #include <string>
@@ -93,14 +96,13 @@ namespace fbt::gpu
                 auto compiler_options = take(MTL4::CompilerDescriptor::alloc()->init());
                 auto compiler         = take(m_device->newCompiler(compiler_options.get(), &error));
 
-                const auto suffix = std::to_string(m_width);
-                m_sparse          = make_pipeline(library.get(), compiler.get(), m_width, "fbt_sparse_" + suffix);
-                m_initial         = make_pipeline(library.get(), compiler.get(), m_width, "fbt_start_" + suffix);
-                m_integrate       = make_pipeline(library.get(), compiler.get(), lanes, "fbt_integrate");
-                m_final           = make_pipeline(library.get(), compiler.get(), m_width, "fbt_step_" + suffix);
+                m_open    = make_pipeline(library.get(), compiler.get(), m_width, "fbt_open");
+                m_advance = make_pipeline(library.get(), compiler.get(), m_width, "fbt_advance");
+                m_deliver = make_pipeline(library.get(), compiler.get(), m_width, "fbt_deliver");
+                m_settle  = make_pipeline(library.get(), compiler.get(), m_width, "fbt_settle");
 
                 auto bindings    = take(MTL4::ArgumentTableDescriptor::alloc()->init());
-                bindings->setMaxBufferBindCount(3);
+                bindings->setMaxBufferBindCount(4);
                 m_arguments = take(m_device->newArgumentTable(bindings.get(), &error));
 
                 m_queue          = take(m_device->newMTL4CommandQueue());
@@ -109,6 +111,9 @@ namespace fbt::gpu
                 auto residency   = take(MTL::ResidencySetDescriptor::alloc()->init());
                 m_resources->set = take(m_device->newResidencySet(residency.get(), &error));
                 m_queue->addResidencySet(m_resources->set.get());
+
+                m_windows = allocate(FBT_MAX_STEPS_PER_FRAME / window_steps * sizeof(std::uint32_t), false);
+                std::iota(windows(), windows() + FBT_MAX_STEPS_PER_FRAME / window_steps, 0u);
 
                 reading.threads = m_width;
                 std::strncpy(reading.name, m_device->name()->utf8String(), sizeof(reading.name) - 1);
@@ -153,7 +158,7 @@ namespace fbt::gpu
             void upload(void *to, const void *from, std::size_t bytes) override { std::memcpy(to, from, bytes); }
             void download(void *to, const void *from, std::size_t bytes) override { std::memcpy(to, from, bytes); }
 
-            void execute(const Circuit *graph, const Buffer &inputs, const Buffer &outputs, const Circuit &layout, fbt_device &reading) override
+            void execute(const Circuit *graph, const Buffer &inputs, const Buffer &outputs, const Circuit &, fbt_device &reading) override
             {
                 auto pool = take(NS::AutoreleasePool::alloc()->init());
                 {
@@ -168,8 +173,8 @@ namespace fbt::gpu
                 m_arguments->setAddress(std::bit_cast<MTL::GPUAddress>(inputs.device.device), 1);
                 m_arguments->setAddress(std::bit_cast<MTL::GPUAddress>(outputs.device.device), 2);
                 encoder->setArgumentTable(m_arguments.get());
-                const auto grid = dispatch_grid(inputs, layout, reading.batch, lanes);
-                encode(encoder, grid, reading.batch);
+                const auto count = static_cast<const Job *>(inputs.host.get())->windows;
+                encode(encoder, count, reading.batch);
                 encoder->endEncoding();
                 m_command->endCommandBuffer();
 
@@ -196,46 +201,45 @@ namespace fbt::gpu
                 reading.sync_ms   = std::chrono::duration<float, std::milli>(end - start).count();
                 reading.kernel_ms = m_elapsed;
                 const auto wall   = std::chrono::duration<float, std::milli>(end - m_previous).count();
-                reading.busy      = reading.dispatches && wall > 0.0f && m_elapsed > 0.0f ? std::clamp(m_elapsed / wall, 0.0f, 1.0f) : -1.0f;
+                reading.busy      = reading.dispatches && wall > 0.0f && m_elapsed > 0.0f ? ccm::ext::clamp(m_elapsed / wall, 0.0f, 1.0f) : -1.0f;
                 m_previous        = end;
-                reading.dispatches += grid.groups ? 1 + grid.steps * 2 : 1;
+                reading.dispatches += 2 + 2 * count;
             }
 
         private:
-            void encode(MTL4::ComputeCommandEncoder *encoder, Grid grid, std::uint32_t batch) const
+            std::uint32_t *windows() const { return static_cast<std::uint32_t *>(m_windows.get()); }
+
+            void encode(MTL4::ComputeCommandEncoder *encoder, std::uint32_t count, std::uint32_t brains) const
             {
-                const MTL::Size brains{batch, 1, 1};
-                const MTL::Size block{m_width, 1, 1};
-                encoder->setComputePipelineState(grid.groups ? m_initial.get() : m_sparse.get());
-                encoder->dispatchThreadgroups(brains, block);
-                if (!grid.groups)
+                const auto dispatch = [&](const auto &pipeline, std::uint32_t threads)
                 {
-                    return;
+                    encoder->setComputePipelineState(pipeline.get());
+                    encoder->dispatchThreadgroups(MTL::Size{threads / m_width, brains, 1}, MTL::Size{m_width, 1, 1});
+                    encoder->barrierAfterEncoderStages(MTL::StageDispatch, MTL::StageDispatch, MTL4::VisibilityOptionDevice);
+                };
+
+                dispatch(m_open, m_width);
+                for (std::uint32_t window = 0; window < count; ++window)
+                {
+                    m_arguments->setAddress(std::bit_cast<MTL::GPUAddress>(static_cast<std::uint32_t *>(m_windows.device) + window), 3);
+                    dispatch(m_advance, lanes);
+                    dispatch(m_deliver, lanes);
                 }
 
-                for (std::uint32_t i = 0; i < grid.steps; ++i)
-                {
-                    encoder->barrierAfterEncoderStages(MTL::StageDispatch, MTL::StageDispatch, MTL4::VisibilityOptionDevice);
-                    encoder->setComputePipelineState(m_integrate.get());
-                    encoder->dispatchThreadgroups(MTL::Size{grid.groups, batch, 1}, MTL::Size{lanes, 1, 1});
-
-                    encoder->barrierAfterEncoderStages(MTL::StageDispatch, MTL::StageDispatch, MTL4::VisibilityOptionDevice);
-                    encoder->setComputePipelineState(m_final.get());
-                    encoder->dispatchThreadgroups(brains, block);
-                }
+                dispatch(m_settle, lanes);
             }
 
             NS::SharedPtr<MTL::Device> m_device;
-            static constexpr std::uint32_t lanes = 128;
-            NS::SharedPtr<MTL::ComputePipelineState> m_sparse;
-            NS::SharedPtr<MTL::ComputePipelineState> m_initial;
-            NS::SharedPtr<MTL::ComputePipelineState> m_integrate;
-            NS::SharedPtr<MTL::ComputePipelineState> m_final;
+            NS::SharedPtr<MTL::ComputePipelineState> m_open;
+            NS::SharedPtr<MTL::ComputePipelineState> m_advance;
+            NS::SharedPtr<MTL::ComputePipelineState> m_deliver;
+            NS::SharedPtr<MTL::ComputePipelineState> m_settle;
             NS::SharedPtr<MTL4::ArgumentTable> m_arguments;
             NS::SharedPtr<MTL4::CommandAllocator> m_allocator;
             NS::SharedPtr<MTL4::CommandQueue> m_queue;
             NS::SharedPtr<MTL4::CommandBuffer> m_command;
             std::shared_ptr<Resources> m_resources = std::make_shared<Resources>();
+            Allocation m_windows;
             unsigned m_width                       = 0;
             Clock::time_point m_previous{};
             std::binary_semaphore m_complete{0};
@@ -248,5 +252,11 @@ namespace fbt::gpu
     {
         auto pool = take(NS::AutoreleasePool::alloc()->init());
         return std::make_unique<Metal>(device);
+    }
+
+    bool metal_available()
+    {
+        auto pool = take(NS::AutoreleasePool::alloc()->init());
+        return take(MTL::CreateSystemDefaultDevice())->supportsFamily(MTL::GPUFamilyMetal4);
     }
 }

@@ -33,6 +33,8 @@ ROCm-CLR.txt            ROCm CLR
 hipBLAS.txt             hipBLAS
 hipBLAS-common.txt      hipBLAS-common
 Metal-CPP.txt           metal-cpp
+Azoth-Engine.txt        Azoth AMX header
+corsix-amx.txt          corsix/amx (MIT)
 LLVM.txt                LLVM
 GCC-Runtime.txt         GCC Runtime Library Exception
 

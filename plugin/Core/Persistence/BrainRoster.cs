@@ -6,6 +6,7 @@ using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Xml.Linq;
+using Hope = (string Item, string Seller, int Price, int Times, bool Wished);
 
 namespace FlyBrainTrauma;
 
@@ -14,36 +15,54 @@ public enum BindingMode { Off, Crew, World }
 public sealed class BrainRoster
 {
     private const string Key = "FlyBrainTrauma.Roster.1";
+    private const int Format = 1;
     private readonly ConditionalWeakTable<object, StrongBox<(Guid Id, bool Bound, bool Frozen)>> identities;
     private readonly ConditionalWeakTable<object, StrongBox<bool>> world;
     private readonly ConditionalWeakTable<object, StrongBox<bool>> expected;
     private readonly ConditionalWeakTable<object, StrongBox<bool>> blocked;
+    private readonly ConditionalWeakTable<object, StrongBox<int>> money;
+    private readonly ConditionalWeakTable<object, StrongBox<Hope[]>> hopes;
+    private readonly ConditionalWeakTable<object, StrongBox<(string Kind, string About, int Reached, int Goal)?>> aims;
+    private readonly ConditionalWeakTable<object, StrongBox<Guid>> servers;
     private readonly Dictionary<BrainIdentity, string> regional = new();
     private readonly HashSet<BrainIdentity> returning = new();
     private readonly HashSet<(Guid Campaign, Guid Character)> crew = new();
 
     public BrainRoster()
     {
+        identities = Shared<StrongBox<(Guid, bool, bool)>>(Key);
+        world = Shared<StrongBox<bool>>(Key + ".World");
+        expected = Shared<StrongBox<bool>>(Key + ".Expected");
+        blocked = Shared<StrongBox<bool>>(Key + ".Blocked");
+        money = Shared<StrongBox<int>>(Key + ".Money");
+        hopes = Shared<StrongBox<Hope[]>>(Key + ".Hopes");
+        aims = Shared<StrongBox<(string, string, int, int)?>>(Key + ".Aims");
+        servers = Shared<StrongBox<Guid>>(Key + ".Server");
+    }
+
+    private static ConditionalWeakTable<object, T> Shared<T>(string key) where T : class
+    {
         var domain = AppDomain.CurrentDomain;
-        identities = domain.GetData(Key) as ConditionalWeakTable<object, StrongBox<(Guid, bool, bool)>> ?? new();
-        domain.SetData(Key, identities);
-        world = domain.GetData(Key + ".World") as ConditionalWeakTable<object, StrongBox<bool>> ?? new();
-        domain.SetData(Key + ".World", world);
-        expected = domain.GetData(Key + ".Expected") as ConditionalWeakTable<object, StrongBox<bool>> ?? new();
-        domain.SetData(Key + ".Expected", expected);
-        blocked = domain.GetData(Key + ".Blocked") as ConditionalWeakTable<object, StrongBox<bool>> ?? new();
-        domain.SetData(Key + ".Blocked", blocked);
+        lock (domain)
+        {
+            var table = domain.GetData(key) as ConditionalWeakTable<object, T> ?? new();
+            domain.SetData(key, table);
+
+            return table;
+        }
     }
 
     private StrongBox<(Guid Id, bool Bound, bool Frozen)> Entry(object owner)
         => identities.GetValue(owner, static _ => new((Guid.NewGuid(), false, false)));
 
+    private Guid Home(object campaign, string server)
+        => servers.GetValue(campaign, _ => new(new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(server)).AsSpan(0, 16)))).Value;
+
     public BrainIdentity Identify(string server, object campaign, object info)
     {
         CheckCampaign(campaign);
-        Guid installation = new(SHA256.HashData(Encoding.UTF8.GetBytes(server)).AsSpan(0, 16));
 
-        return new BrainIdentity(installation, Entry(campaign).Value.Id, Entry(info).Value.Id);
+        return new BrainIdentity(Home(campaign, server), Entry(campaign).Value.Id, Entry(info).Value.Id);
     }
 
     private static BrainIdentity RegionalId(Guid server, Guid campaign, string key)
@@ -66,8 +85,7 @@ public sealed class BrainRoster
     public BrainIdentity Regional(string server, object campaign, string key)
     {
         CheckCampaign(campaign);
-        Guid installation = new(SHA256.HashData(Encoding.UTF8.GetBytes(server)).AsSpan(0, 16));
-        var id = RegionalId(installation, Entry(campaign).Value.Id, key);
+        var id = RegionalId(Home(campaign, server), Entry(campaign).Value.Id, key);
         if (crew.Contains((id.Campaign, id.Character)) || regional.TryGetValue(id, out string? existing) && existing != key)
         {
             throw new InvalidDataException("Ambiguous regional identity");
@@ -88,6 +106,7 @@ public sealed class BrainRoster
 
     public bool Bound(object owner) => identities.TryGetValue(owner, out var entry) && entry.Value.Bound;
     public bool Expected(object owner) => expected.TryGetValue(owner, out var entry) && entry.Value;
+    public bool Released(object owner) => Expected(owner) && !Bound(owner);
     public void Bind(object owner, bool bound)
     {
         Entry(owner).Value.Bound = bound;
@@ -96,13 +115,40 @@ public sealed class BrainRoster
             expected.GetOrCreateValue(owner).Value = true;
         }
     }
-    public BindingMode Automatic(object campaign) => !Bound(campaign) ? BindingMode.Off :
-        world.TryGetValue(campaign, out var active) && active.Value ? BindingMode.World : BindingMode.Crew;
 
-    public void SetAutomatic(object campaign, BindingMode mode)
+    public int? Money(object owner) => money.TryGetValue(owner, out var balance) ? balance.Value : null;
+    public Hope[] Hopes(object owner) => hopes.TryGetValue(owner, out var known) ? known.Value! : [];
+    public void Remember(object owner, Hope[] known) => hopes.GetValue(owner, static _ => new([])).Value = known;
+    public Aspiration? Aim(object owner) => aims.TryGetValue(owner, out var held) && held.Value is { } aim ? new Aspiration(aim.Kind, aim.About, aim.Reached, aim.Goal) : null;
+    public void Aspire(object owner, Aspiration? aim) => aims.GetOrCreateValue(owner).Value = aim is { } held ? (held.Kind, held.About, held.Reached, held.Goal) : null;
+    public void Keep(object owner, int? balance)
     {
-        Entry(campaign).Value.Bound = mode != BindingMode.Off;
-        world.GetOrCreateValue(campaign).Value = mode == BindingMode.World;
+        if (balance is { } amount)
+        {
+            money.GetOrCreateValue(owner).Value = amount;
+        }
+        else
+        {
+            money.Remove(owner);
+        }
+    }
+
+    public Func<BindingMode> Fallback { get; init; } = static () => BindingMode.Crew;
+
+    public BindingMode Automatic(object campaign) => !world.TryGetValue(campaign, out var active) ? Fallback() :
+        !Bound(campaign) ? BindingMode.Off : active.Value ? BindingMode.World : BindingMode.Crew;
+
+    public void SetAutomatic(object campaign, BindingMode? choice)
+    {
+        Entry(campaign).Value.Bound = choice is BindingMode.Crew or BindingMode.World;
+        if (choice is { } mode)
+        {
+            world.GetOrCreateValue(campaign).Value = mode == BindingMode.World;
+        }
+        else
+        {
+            world.Remove(campaign);
+        }
     }
 
     public bool Learning(object campaign) => !Entry(campaign).Value.Frozen;
@@ -149,17 +195,32 @@ public sealed class BrainRoster
         }
     }
 
+    private static Hope[] Hoped(XElement row) => FlyBrainTrauma.Hopes.Restore(row.Elements("flybrainhope").Select(static hope => ((string?)hope.Attribute("item") ?? "",
+        (string?)hope.Attribute("seller") ?? "", (int?)hope.Attribute("price") ?? 0, (int?)hope.Attribute("times") ?? 1, (bool?)hope.Attribute("wished") ?? false)));
+
+    private static Aspiration? Aimed(XElement row) => row.Element("flybrainaspiration") is { } saved && (string?)saved.Attribute("about") is { Length: > 0 } about &&
+        new Aspiration((string?)saved.Attribute("kind") ?? "", about, (int?)saved.Attribute("reached") ?? 0, (int?)saved.Attribute("goal") ?? 0) is
+            { Reachable: true } aim ? aim : null;
+
+    private static XElement? Members(XElement root, string name)
+        => root.Elements().FirstOrDefault(e => e.Name.LocalName.Equals(name, StringComparison.OrdinalIgnoreCase));
+
     private void ApplyCampaign(object campaign, XElement root, IEnumerable<(object Info, string Original, bool Reserve)> roster, bool loading)
     {
-        var rows = root.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("bots", StringComparison.OrdinalIgnoreCase))?.Elements()
+        var rows = (Members(root, "bots") ?? Members(root, "crew"))?.Elements()
             .Where(e => e.Name.LocalName.Equals("Character", StringComparison.OrdinalIgnoreCase)).ToArray() ?? Array.Empty<XElement>();
         var actors = roster.ToArray();
         var seen = new HashSet<Guid>();
-        var assignments = new List<(object Owner, XElement Row, Guid Id, bool Bound, bool Expected)>();
+        var assignments = new List<(object Owner, XElement Row, Guid Id, bool Bound, bool Expected, int? Money, Hope[] Hopes, Aspiration? Aim)>();
         bool identified = root.Attribute("flybraincampaign") != null;
-        if (loading && !identified && (root.Element("flybrainregions") != null || root.Attribute("flybrainauto") != null ||
-            root.Attribute("flybrainfrozen") != null || rows.Any(row => row.Attribute("flybrainid") != null ||
-                row.Attribute("flybrainbound") != null || row.Attribute("flybrainexpected") != null)))
+        int format = (int?)root.Attribute("flybrainformat") ?? 0;
+        if (loading && format > Format)
+        {
+            throw new NotSupportedException("A newer version of FlyBrainTrauma saved this campaign");
+        }
+
+        bool hasSaves = loading && format != 0;
+        if (hasSaves && !identified)
         {
             throw new InvalidDataException("Missing fly brain campaign identity");
         }
@@ -176,7 +237,7 @@ public sealed class BrainRoster
             for (int i = 0; i < saved.Length; ++i)
             {
                 var row = saved[i];
-                string original = (string?)row.Attribute("originalname") ?? (string?)row.Attribute("name") ?? "";
+                string original = (string?)row.Attribute("originalname") is { Length: > 0 } born ? born : (string?)row.Attribute("name") ?? "";
                 if (original != current[i].Original)
                 {
                     throw new InvalidDataException("Bot identity did not match its campaign record");
@@ -193,14 +254,22 @@ public sealed class BrainRoster
                 }
 
                 bool bound = loading && ((bool?)row.Attribute("flybrainbound") ?? false);
-                bool required = loading && ((bool?)row.Attribute("flybrainexpected") ?? bound);
-                assignments.Add((current[i].Info, row, identity, bound, required));
+                bool required = hasSaves && ((bool?)row.Attribute("flybrainexpected") ?? false);
+                int? balance = loading ? (int?)row.Attribute("flybrainmoney") : Money(current[i].Info);
+                assignments.Add((current[i].Info, row, identity, bound, required, balance, loading ? Hoped(row) : Hopes(current[i].Info),
+                    loading ? Aimed(row) : Aim(current[i].Info)));
             }
         }
 
         var scope = Entry(campaign).Value;
+        Guid home = Guid.Empty;
         if (loading)
         {
+            if (root.Attribute("flybrainserver") is { } savedServer && (!Guid.TryParse(savedServer.Value, out home) || home == Guid.Empty))
+            {
+                throw new InvalidDataException("Invalid fly brain server identity");
+            }
+
             if (root.Attribute("flybraincampaign") is { } savedScope)
             {
                 if (!Guid.TryParse(savedScope.Value, out Guid scopeId) || scopeId == Guid.Empty)
@@ -235,8 +304,15 @@ public sealed class BrainRoster
                 }
             }
 
-            world.GetOrCreateValue(campaign).Value = (bool?)root.Attribute("flybrainworld") ?? false;
             Entry(campaign).Value = scope;
+            SetAutomatic(campaign, root.Attribute("flybrainauto") == null ? null : !scope.Bound ? BindingMode.Off :
+                (bool?)root.Attribute("flybrainworld") == true ? BindingMode.World : BindingMode.Crew);
+            servers.Remove(campaign);
+            if (home != Guid.Empty)
+            {
+                servers.Add(campaign, new(home));
+            }
+
             foreach (var id in regional.Keys.Where(id => id.Campaign == campaignId).ToArray())
             {
                 Forget(id);
@@ -244,7 +320,10 @@ public sealed class BrainRoster
             foreach (var (id, key) in restored)
             {
                 regional.Add(id, key);
-                Expect(id);
+                if (hasSaves)
+                {
+                    Expect(id);
+                }
             }
         }
         else
@@ -265,8 +344,10 @@ public sealed class BrainRoster
             }
 
             root.SetAttributeValue("flybraininvalid", null);
+            root.SetAttributeValue("flybrainformat", Format);
             root.SetAttributeValue("flybraincampaign", scope.Id.ToString("N"));
-            root.SetAttributeValue("flybrainauto", scope.Bound);
+            root.SetAttributeValue("flybrainserver", servers.TryGetValue(campaign, out var known) ? known.Value.ToString("N") : null);
+            root.SetAttributeValue("flybrainauto", world.TryGetValue(campaign, out _) ? scope.Bound : null);
             root.SetAttributeValue("flybrainworld", Automatic(campaign) == BindingMode.World ? true : null);
             root.SetAttributeValue("flybrainfrozen", scope.Frozen);
             root.Elements("flybrainregions").Remove();
@@ -277,19 +358,33 @@ public sealed class BrainRoster
         }
 
         crew.RemoveWhere(item => item.Campaign == campaignId);
-        foreach (var (owner, row, id, bound, required) in assignments)
+        foreach (var (owner, row, id, bound, required, balance, known, aspiration) in assignments)
         {
             crew.Add((campaignId, id));
             if (loading)
             {
                 Entry(owner).Value = (id, bound, false);
                 expected.GetOrCreateValue(owner).Value = required;
+                Keep(owner, balance);
+                Remember(owner, known);
+                Aspire(owner, aspiration);
             }
             else
             {
                 row.SetAttributeValue("flybrainid", id.ToString("N"));
                 row.SetAttributeValue("flybrainbound", Bound(owner));
                 row.SetAttributeValue("flybrainexpected", Expected(owner));
+                row.SetAttributeValue("flybrainmoney", balance);
+                row.Elements("flybrainaspiration").Remove();
+                if (aspiration is { } aim)
+                {
+                    row.Add(new XElement("flybrainaspiration", new XAttribute("kind", aim.Kind), new XAttribute("about", aim.About),
+                        new XAttribute("reached", aim.Reached), new XAttribute("goal", aim.Goal)));
+                }
+
+                row.Elements("flybrainhope").Remove();
+                row.Add(known.Select(static hope => new XElement("flybrainhope", new XAttribute("item", hope.Item), new XAttribute("seller", hope.Seller),
+                    new XAttribute("price", hope.Price), new XAttribute("times", hope.Times), new XAttribute("wished", hope.Wished))));
             }
         }
     }

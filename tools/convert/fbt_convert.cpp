@@ -1,5 +1,8 @@
 #include "graph.hpp"
 
+#include <ccmath/math/basic/max.hpp>
+#include <ccmath/math/basic/min.hpp>
+
 #include <zlib.h>
 
 #include <algorithm>
@@ -94,8 +97,8 @@ int main(int argc, char **argv)
     for (std::uint16_t count: graph->weight)
     {
         synapses += count;
-        largest  = std::max(largest, count);
-        smallest = std::min(smallest, count);
+        largest  = ccm::max(largest, count);
+        smallest = ccm::min(smallest, count);
     }
 
     const auto positive = std::ranges::count(graph->sign, std::int8_t{1});
@@ -112,7 +115,8 @@ int main(int argc, char **argv)
         }
     }
 
-    const auto reloaded = fbt::load_graph_file(argv[2]);
+    const auto written  = fbt::read_file(argv[2]);
+    const auto reloaded = written ? fbt::deserialize_graph(*written) : std::unexpected(written.error());
     if (!reloaded)
     {
         std::println(stderr, "written file does not load back: {}", reloaded.error());

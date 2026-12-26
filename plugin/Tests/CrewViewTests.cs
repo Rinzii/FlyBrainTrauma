@@ -44,9 +44,15 @@ public sealed class CrewViewTests
         Assert.Equal(4, crew.Count);
         Assert.False(crew[4].HasBot);
 
-        crew.Legacy([]);
+        var empty = new float[CrewStream.Width];
+        empty[(int)Readout.RegionalTotal] = 9;
+        Assert.True(crew.Receive(9, 0, 0, 0, empty));
         Assert.Equal(0, crew.Count);
         Assert.False(last.HasBot);
+        Assert.Contains("9 total", crew[0].Standby());
+        Assert.False(crew.Receive(12, 0, 0, 0, Samples(300, 1)));
+        Assert.True(crew.Receive(12, 0, 1, 1, Samples(300, 1)));
+        Assert.True(crew[0].HasBot);
     }
 
     [Fact]

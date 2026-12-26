@@ -15,6 +15,7 @@ internal sealed partial class CrewBrain : IDisposable
     private const float SightM         = 10f;
     private const int SightChecksEvery = 6;
     private const float RateSmoothing  = 0.1f;
+    private const float Uneasy         = 0.3f;
     private const SpeechContext NearAndVisible = SpeechContext.Near | SpeechContext.Visible;
 
     private readonly BrainBatch engine;
@@ -24,11 +25,15 @@ internal sealed partial class CrewBrain : IDisposable
     private readonly List<Sighting> sightings = new();
     private readonly List<ushort> departed = new();
     private readonly Dictionary<ushort, GuardPass> guards = new();
-    private CrewWork work = new();
+    private CrewWork work;
+    private Drives drives = new(0);
     private FlySpeech? speech;
     private CrewGoal? lastInteraction;
     private bool alarmed;
+    private readonly Diary diary = new();
+    private (int Feeling, string About)? dream;
     private float vitality;
+    private ulong ache;
     private uint danger;
     private bool witnessed;
     private ushort? nearbyBody;
@@ -79,10 +84,11 @@ internal sealed partial class CrewBrain : IDisposable
         this.chat = chat;
         this.index = index;
         this.log    = log;
+        work = new CrewWork(index);
     }
 
     public bool Muted { get; private set; }
-    public bool HasObjective => work.Goal is { Idle: false } && available;
+    public bool HasObjective => work.Goal is { Idle: false, Task: not CrewTask.Pastime } && available;
     public AICharacter? Bot => bot;
     internal BrainBatch.Slot? Slot => brain;
     internal uint Epoch => epoch;
@@ -143,6 +149,12 @@ internal sealed partial class CrewBrain : IDisposable
         ClearHistory();
     }
 
+    public void Rouse()
+    {
+        brain!.Rouse();
+        work.Rouse(fly!);
+    }
+
     public void ClearHistory(bool reset = true)
     {
         if (reset)
@@ -161,7 +173,11 @@ internal sealed partial class CrewBrain : IDisposable
     private void InitializeSenses(AICharacter crewmate)
     {
         field = new LoomingField();
-        work = new CrewWork(seed);
+        work = new CrewWork(index, seed, CrewSenses.Station(crewmate));
+        drives = new Drives(seed);
+        diary.Clear();
+        dream = null;
+        index.Alarms.Remove(crewmate);
         Measure();
         walk = new Walk();
         speech!.ClearMoment();
@@ -176,6 +192,7 @@ internal sealed partial class CrewBrain : IDisposable
         lastInteraction = null;
         alarmed = false;
         vitality = crewmate.Vitality;
+        ache = 0;
         danger = 0;
         threatened = false;
         witnessed = false;
@@ -212,6 +229,7 @@ internal sealed partial class CrewBrain : IDisposable
 
         bot  = null;
         seen = null;
+        index.Alarms.Remove(released);
         try
         {
             CancelSpeech(released);
@@ -230,6 +248,8 @@ internal sealed partial class CrewBrain : IDisposable
                     FlyCrewController.Announce(released);
                 }
             }
+
+            index.Relieve(released);
         }
 
         original = null;
@@ -332,7 +352,7 @@ internal sealed partial class CrewBrain : IDisposable
         bool allowed = !Muted && CrewScene.Aware(speaker) && speaker.CanSpeak && !speaker.IsLowInOxygen && speaker.SpeechImpediment < 100f &&
             GameMain.NetworkMember?.ServerSettings.DisableBotConversations != true && Messages(speaker).Count == 0;
 
-        if (danger != 0 || work.Goal?.Task is CrewTask.Safety or CrewTask.DivingGear or CrewTask.Fire or CrewTask.Shutdown)
+        if (danger != 0 || work.Goal?.Task is CrewTask.Safety or CrewTask.Retreat or CrewTask.DivingGear or CrewTask.Fire or CrewTask.Shutdown)
         {
             context |= SpeechContext.Urgent;
         }
@@ -475,6 +495,27 @@ internal sealed partial class CrewBrain : IDisposable
         }
     }
 
+    private void Feel(float deltaTime)
+    {
+        bool accompanied = false;
+        foreach (Character peer in fly!.Scene.People)
+        {
+            if (peer == bot || peer.TeamID != bot!.TeamID || !peer.IsHuman || peer.IsDead)
+            {
+                continue;
+            }
+
+            accompanied = true;
+            if (updates % SightChecksEvery == 0 && index.Alarms.TryGetValue(peer, out float alarm))
+            {
+                drives.Overhear(alarm);
+            }
+        }
+
+        drives.Crave(fly.Scene.Leisure ? Crave.Level(bot!) : 0f);
+        drives.Pass(deltaTime, HasObjective, accompanied, roving: available && work.Goal is { Task: CrewTask.Inspect or CrewTask.Check });
+    }
+
     public void Sense(float deltaTime)
     {
         if (bot is null)
@@ -516,9 +557,11 @@ internal sealed partial class CrewBrain : IDisposable
             lastPosition = bot.Position;
             vitality = bot.Vitality;
             brain!.Observe(null, default);
+            index.Alarms.Remove(bot);
             return;
         }
 
+        controller.Settle();
         if (controller.Failed && work.Goal is { Idle: false } failed)
         {
             ++failures;
@@ -537,8 +580,10 @@ internal sealed partial class CrewBrain : IDisposable
         }
 
         uint reward = 0;
-        uint punishment = controller.Failed ? 2u : 0;
-        uint outcome = controller.Failed ? work.Goal?.Cue ?? 0 : 0;
+        bool fumbled = controller.Failed && work.Goal is not { Task: CrewTask.Pastime };
+        uint punishment = fumbled ? 2u : 0;
+        uint outcome = fumbled ? work.Goal?.Cue ?? 0 : 0;
+        string about = fumbled && work.Goal is { } botched ? Pastimes.About(botched) : "";
 
         if (repairing is { Removed: false } working && CrewScene.Visible(bot, working))
         {
@@ -552,6 +597,7 @@ internal sealed partial class CrewBrain : IDisposable
             lastRepair = repaired.ID;
             reward = 3;
             outcome = new CrewGoal(CrewTask.Repair, repaired, 1f).Cue;
+            about = repaired.Name;
             log($"{bot.Name} finished repairing {repaired.Name} (100%)");
 
             bool electrical = CrewSenses.Requires(repaired, "electrical");
@@ -574,6 +620,7 @@ internal sealed partial class CrewBrain : IDisposable
         Look(bot);
         ServerCost.End(MeterField.Look);
 
+        Feel(deltaTime);
         ObserveHazards();
         ObserveMedicine();
 
@@ -594,13 +641,17 @@ internal sealed partial class CrewBrain : IDisposable
         {
             reward = 2;
             outcome = visit.Cue;
+            about = peer.Name;
             React(Moment.Farewell, NearAndVisible, peer);
+            Shop.Gossip(bot, peer);
+            Celebrate(Ambition.Progress(bot, peer));
         }
-        else if (available && controller.Finished && work.Goal is { Idle: false, Task: not CrewTask.Repair } done && done.Matches(lastInteraction))
+        else if (available && controller.Finished && work.Goal is { Idle: false, Task: not (CrewTask.Repair or CrewTask.Pastime) } done && done.Matches(lastInteraction))
         {
             ++finished;
             reward = 2;
             outcome = done.Cue;
+            about = Pastimes.About(done);
 
             if (done.Order != null)
             {
@@ -608,23 +659,37 @@ internal sealed partial class CrewBrain : IDisposable
             }
         }
 
+        if (work.Reflect(drives) is { } lesson && outcome == 0 && lesson.Reward + lesson.Punishment > 0)
+        {
+            (outcome, reward, punishment, about) = (lesson.Goal.Cue, lesson.Reward, lesson.Punishment, Pastimes.About(lesson.Goal));
+        }
+
         uint rewarded = outcome;
         ServerCost.Begin(MeterField.Scan);
-        CrewStimulus stimulus = available && walking == 0f ? work.Sense(bot, controller, engine.UpdateIndex) : default;
+        CrewStimulus stimulus = available && walking == 0f ? work.Sense(bot, controller, drives, engine.UpdateIndex, engine.Learning) : default;
         ServerCost.End(MeterField.Scan);
         uint hazard = bot.IsLowInOxygen ? 1u : bot.PressureTimer > 0f ? 2u : bot.CurrentHull is { } room && CrewSenses.VisibleFire(bot, room) > 0 ? 3u :
             bot.CurrentHull?.WaterPercentage > 55f ? 4u : 0;
         bool threat = seen is { Contrast: > 0f, DistanceM: <= 5f };
         if (hazard != 0 && danger != hazard || threat && !threatened)
         {
+            drives.Frighten(0.6f);
             punishment = Math.Max(punishment, 2u);
             outcome = threat ? 14u : 13u + (hazard << 4);
+            about = Scare(threat, hazard);
         }
 
-        if (witnessed || bot.Vitality < vitality - 0.1f)
+        bool harmed = bot.Vitality < vitality - 0.1f;
+        if (witnessed || harmed)
+        {
+            drives.Frighten(0.9f);
+        }
+
+        if (CrewDrive.Hurts(harmed, engine.UpdateIndex, ref ache) || witnessed)
         {
             punishment = 3;
             outcome = witnessed ? 16u : threat ? 14u : hazard != 0 ? 13u + (hazard << 4) : outcome != 0 ? outcome : 15u;
+            about = witnessed ? "a friend getting hurt" : threat || hazard != 0 ? Scare(threat, hazard) : outcome == 15u ? "getting hurt" : about;
         }
 
         if (outcome != rewarded)
@@ -638,14 +703,68 @@ internal sealed partial class CrewBrain : IDisposable
             React(Moment.Flood, SpeechContext.Audience);
         }
 
+        index.Alarms[bot] = drives.Alarm;
         danger = hazard;
         threatened = threat;
         vitality = bot.Vitality;
         witnessed = false;
+        diary.Note(outcome, reward, punishment, about);
+        if (updates % SightChecksEvery == 0)
+        {
+            Celebrate(Ambition.Progress(bot));
+        }
+
+        if (outcome == 0 && Dream(deltaTime) is { } replay)
+        {
+            (outcome, reward, punishment) = (replay.Cue, replay.Feeling > 0 ? 1u : 0u, replay.Feeling < 0 ? 1u : 0u);
+        }
+
         LastInput = outcome == 0 ? stimulus.Experience : new Experience(outcome, outcome, reward, punishment);
         stimulus = stimulus with { Experience = LastInput };
         brain!.Observe(seen, stimulus);
         ++updates;
+    }
+
+    private static string Scare(bool threat, uint hazard) => threat ? "something rushing at me" : hazard switch
+    {
+        1 => "running out of air",
+        2 => "the pressure",
+        3 => "a fire",
+        _ => "the flood"
+    };
+
+    private (uint Cue, int Feeling, string About)? Dream(float deltaTime)
+    {
+        if (!fly!.Asleep)
+        {
+            if (dream is { } memory && danger == 0 && drives.Alarm < Uneasy)
+            {
+                Pastimes.Say(bot!, memory.Feeling > 0 ? $"I had a nice dream about {memory.About}." : $"I had a bad dream about {memory.About}.", "flybraindream");
+            }
+
+            dream = null;
+            diary.Wake();
+            return null;
+        }
+
+        var replay = diary.Sleep(deltaTime);
+        if (dream == null && replay is { } first)
+        {
+            dream = (first.Feeling, first.About);
+        }
+
+        return replay;
+    }
+
+    private void Celebrate(Aspiration? met)
+    {
+        if (met is not { } aim)
+        {
+            return;
+        }
+
+        drives.Discover(1f);
+        Pastimes.Say(bot!, $"I did it. I said I'd {Ambition.Describe(aim)}.", "flybrainaspirationmet");
     }
 
     public void Apply(uint round, float batchSpeed)
@@ -656,6 +775,7 @@ internal sealed partial class CrewBrain : IDisposable
             float rate    = command.GiantFiberSpikes * 2000f / Math.Max(command.SliceSteps, 1u);
             giantFiberHz += (rate - giantFiberHz) * RateSmoothing;
             latest        = command;
+            Paint.Steer(bot!, command.Approach);
             ServerCost.SpikeCount(command.SliceSpikes);
         }
 
@@ -664,6 +784,7 @@ internal sealed partial class CrewBrain : IDisposable
         bool fleeing = FlySpeech.Alarm(drive, seen, engine.UpdateIndex);
         if (fleeing && !alarmed)
         {
+            drives.Frighten(0.7f);
             React(Moment.Escape);
         }
 
@@ -712,7 +833,7 @@ internal sealed partial class CrewBrain : IDisposable
                 lastInteraction = goal;
             }
         }
-        else
+        else if (Muted || !CrewScene.Dazed(bot!))
         {
             work.Stop(fly!);
         }
@@ -793,7 +914,12 @@ internal sealed partial class CrewBrain : IDisposable
         values[(int)Readout.Walk]         = Movement();
         values[(int)Readout.Speed]        = speed;
         values[(int)Readout.BehindMs]     = BehindMs();
-        values[(int)Readout.Goal] = (work.Goal?.Target as Entity)?.ID ?? 0;
+        values[(int)Readout.Goal] = work.Goal?.Target switch
+        {
+            Gap { ConnectedWall: { } wall } => wall.ID,
+            Entity entity => entity.ID,
+            _ => 0
+        };
         values[(int)Readout.Task] = work.Goal is { } chosen ? (int)chosen.Task + 1 : 0;
         values[(int)Readout.Phase] = (int)Phase;
         values[(int)Readout.Approach] = command.Approach;
@@ -894,7 +1020,8 @@ internal sealed partial class CrewBrain : IDisposable
         string error = lastFailure == null ? "" : $" (last {lastFailure})";
         return $"{bot!.Name} [{bot.Info.Job?.Prefab.Identifier}] {Job()} | {state}, MN9 {latest.ActHz:0.0} Hz, " +
             $"brain {CrewStream.Recovery(latest.Flags, brain!.Discharges)}, " +
-            $"left {Offer(work.Left)}, right {Offer(work.Right)} | {(engine.UpdateIndex - measuring) / 60f:0.0}s, " +
+            $"left {Offer(work.Left)}, right {Offer(work.Right)} of {work.Considering}, {work.Outlook}, alarm {drives.Alarm:0.00} | " +
+            $"{(engine.UpdateIndex - measuring) / 60f:0.0}s, " +
             $"interactions {interactions}, fixer starts {fixesStarted}, repaired +{progress:0.0} points, repairs complete {repairs}{last}, " +
             $"other completions {finished}, failed {failures}{error}";
     }
@@ -912,7 +1039,7 @@ internal sealed partial class CrewBrain : IDisposable
             Item item => $"{item.Name} #{item.ID} (last seen)",
             Character character => character.Name,
             Hull room => string.IsNullOrWhiteSpace(room.DisplayName.Value) ? $"room #{room.ID}" : $"{room.DisplayName.Value} #{room.ID}",
-            Gap gap => $"breach #{gap.ID} near {gap.FlowTargetHull?.DisplayName.Value ?? "outer hull"}",
+            Gap gap => Breach(gap),
             Entity entity => $"#{entity.ID}",
             _ => "position"
         };

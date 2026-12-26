@@ -9,13 +9,15 @@ public sealed class BrainViewTests
 
     private static float[] Reading(params (Readout Field, float Value)[] fields)
     {
-        var values                 = new float[(int)Readout.Count];
-        values[(int)Readout.Bot]   = 12f;
+        var values = new float[CrewStream.Width];
+        values[(int)Readout.Bot] = 12f;
+        values[(int)Signal.Steps] = 100f;
         foreach ((Readout field, float value) in fields)
         {
             values[(int)field] = value;
         }
 
+        values[(int)Signal.StepLow] = System.MathF.Round(values[(int)Readout.BrainSeconds] * 2000f);
         return values;
     }
 
@@ -26,7 +28,7 @@ public sealed class BrainViewTests
         Assert.False(view.HasBot);
         Assert.Contains("waiting for the server", view.Standby());
 
-        view.Receive([]);
+        view.Receive(Reading((Readout.Bot, 0)));
         Assert.True(view.HasServer);
         Assert.False(view.HasBot);
         Assert.Contains("no crewmate is bound", view.Standby());
@@ -46,13 +48,6 @@ public sealed class BrainViewTests
         view.Advance(0.2f);
         Assert.False(view.HasBot);
         Assert.True(view.IsStale);
-    }
-
-    [Fact]
-    public void AReadingOfAnotherLengthIsNotABot()
-    {
-        view.Receive([12f, 3f]);
-        Assert.False(view.HasBot);
     }
 
     [Fact]
@@ -90,22 +85,6 @@ public sealed class BrainViewTests
         Assert.All(Enumerable.Range(0, BrainView.HistoryLength - 1), i => Assert.Equal(0f, view.History(i)));
         Assert.Equal(3f, view.History(BrainView.HistoryLength - 1));
         Assert.Equal(0f, view[Readout.Pairings]);
-    }
-
-    [Theory]
-    [InlineData(15)]
-    [InlineData(19)]
-    public void LegacyReadingsKeepTheOriginalSignalsWithoutInventingMeasurements(int length)
-    {
-        view.Receive(Reading((Readout.GpuBusy, 0.45f), (Readout.Backend, 2f)));
-        view.Receive(Reading((Readout.Thrust, 1f), (Readout.Walk, 0.5f), (Readout.Speed, 0.75f), (Readout.BehindMs, 50f))[..length]);
-
-        Assert.True(view.HasBot);
-        Assert.Equal(length == 19, view.HasCrew);
-        Assert.False(view.HasMetrics);
-        Assert.Equal(0, view.Goal);
-        Assert.StartsWith("flees right", view.Decides());
-        Assert.Equal("0.75x game time, 50 ms behind", view.Pace());
     }
 
     [Theory]
@@ -149,19 +128,6 @@ public sealed class BrainViewTests
         Assert.Equal("none", view.GoalName(null));
     }
 
-    [Theory]
-    [InlineData(0f, 0f, 0f, 0f, "stays put")]
-    [InlineData(-0.6f, 0f, 0f, 0f, "approaches left")]
-    [InlineData(0.6f, 0f, 0f, 0f, "approaches right")]
-    [InlineData(0f, 0f, 1f, 0f, "working")]
-    [InlineData(0.6f, 1f, 1f, 0f, "flees right  thrust 1.00  turn 0.00")]
-    [InlineData(0.6f, 1f, 1f, 1f, "muted")]
-    public void ShowsTheActiveDriveOnAnOlderServer(float walk, float escape, float acting, float muted, string text)
-    {
-        view.Receive(Reading((Readout.Walk, walk), (Readout.Thrust, 1f), (Readout.Escape, escape), (Readout.Acting, acting), (Readout.Muted, muted))[..32]);
-        Assert.Equal(text, view.Decides());
-    }
-
     [Fact]
     public void RenewsImmediatelyAfterSilenceAndOnRetoggle()
     {
@@ -183,10 +149,8 @@ public sealed class BrainViewTests
         view.Forget();
         Assert.Contains("waiting for the server", view.Standby());
         Assert.True(view.RenewWatch());
-        view.Receive([]);
+        view.Receive(Reading((Readout.Bot, 0)));
         Assert.Contains("no crewmate is bound", view.Standby());
-        view.Receive(Reading()[..32]);
-        Assert.Contains("waiting for the crewmate", view.Standby());
     }
 
     [Fact]
@@ -194,10 +158,6 @@ public sealed class BrainViewTests
     {
         var inspect = Reading((Readout.Task, 11), (Readout.Phase, 1), (Readout.Goal, 27),
             (Readout.BrainSeconds, 20), (Readout.GiantFiberHz, 64));
-        Assert.Equal(32, (int)Readout.Task);
-        Assert.Equal(33, (int)Readout.Phase);
-        Assert.Equal(inspect[..32], ReadoutSource.Legacy(inspect));
-        Assert.Empty(ReadoutSource.Legacy([]));
         view.Receive(inspect);
         Assert.Equal("Inspect room", view.TaskName());
         Assert.Equal("navigating", view.Decides());
@@ -213,11 +173,23 @@ public sealed class BrainViewTests
         Assert.Equal(29, view.Goal);
         Assert.Contains("awaiting step", view.Pace());
         Assert.Equal(0f, view.History(BrainView.HistoryLength - 2));
-        Assert.Equal(63f, view.History(BrainView.HistoryLength - 1));
+        Assert.Equal(64f, view.History(BrainView.HistoryLength - 1));
         view.Receive(Reading((Readout.BrainSeconds, 20.05f), (Readout.GiantFiberHz, 65)));
         Assert.DoesNotContain("awaiting step", view.Pace());
-        Assert.Equal(63f, view.History(BrainView.HistoryLength - 2));
+        Assert.Equal(64f, view.History(BrainView.HistoryLength - 2));
         Assert.Equal(65f, view.History(BrainView.HistoryLength - 1));
+    }
+
+    [Fact]
+    public void CrewTasksKeepTheNumbersThatLearnedMemoriesUse()
+    {
+        string[] numbered = ["Safety", "Fire", "Leak", "Repair", "Rescue", "Combat", "Operate", "Follow", "Wait", "Fetch", "Inspect",
+            "Socialize", "Shutdown", "Check", "Oxygen", "DivingGear", "Retreat", "Undress", "Tidy", "Defend", "Drain", "Reload",
+            "Respond", "Errand", "Prune", "Pastime"];
+        for (int i = 0; i < numbered.Length; ++i)
+        {
+            Assert.Equal(i, (int)System.Enum.Parse<CrewTask>(numbered[i]));
+        }
     }
 
     [Fact]
@@ -225,7 +197,9 @@ public sealed class BrainViewTests
     {
         string[] tasks = ["Reach safety", "Put out fire", "Seal leak", "Repair equipment", "Rescue crewmate",
             "Fight threat", "Operate equipment", "Follow", "Wait", "Fetch item", "Inspect room", "Visit crewmate",
-            "Shut down reactor", "Check equipment", "Replace oxygen tank", "Find diving gear"];
+            "Shut down reactor", "Check equipment", "Replace oxygen tank", "Find diving gear", "Retreat", "Put diving suit away",
+            "Tidy up", "Man turret", "Pump out water", "Load ammunition", "Answer a call", "Carry out order", "Burn back growth",
+            "Off duty"];
         Assert.Equal(System.Enum.GetValues<CrewTask>().Length, tasks.Length);
         for (int i = 0; i < tasks.Length; ++i)
         {
@@ -260,64 +234,17 @@ public sealed class BrainViewTests
     }
 
     [Fact]
-    public void ShowsMeasuredLearningAndFrameDelays()
+    public void ShowsThePaceAndWeights()
     {
-        view.Receive(Reading((Readout.Epoch, 4f), (Readout.BrainSeconds, 121.5f), (Readout.Speed, 0.8f), (Readout.WaitMs, 2.5f),
-            (Readout.BehindMs, 33f), (Readout.Pairings, 41f), (Readout.ModifiedWeights, 99f), (Readout.Labile, 3.25f), (Readout.Stable, 1.5f)));
-
-        Assert.True(view.HasMetrics);
+        view.Receive(Reading((Readout.Epoch, 4f), (Readout.BrainSeconds, 121.5f), (Readout.Speed, 0.8f), (Readout.Labile, 3.25f), (Readout.Stable, 1.5f)));
         Assert.Equal("epoch 4  121.5 s  0.80x game", view.Pace());
-        Assert.Equal("wait 2.50 ms  lag 33 ms", view.Delay());
-        Assert.Equal("41 pairings  99 modified weights", view.Learning());
         Assert.Equal("labile 3.25  stable 1.50", view.Weights());
     }
 
     [Fact]
-    public void ShowsRegionalCountsOnlyForCompleteRegionalReadings()
-    {
-        Assert.Equal(34, (int)Readout.RegionalActive);
-        Assert.Equal(40, (int)Readout.Count);
-        var reading = Reading((Readout.RegionalActive, 1), (Readout.RegionalSuspended, 2), (Readout.RegionalArchived, 3),
-            (Readout.RegionalLoading, 4), (Readout.RegionalFailed, 5), (Readout.RegionalTotal, 15),
-            (Readout.GiantFiberHz, 5), (Readout.Thrust, 1), (Readout.Walk, 1), (Readout.Pairings, 23));
-        float[] legacy = ReadoutSource.Legacy(reading);
-        Assert.Equal(reading[..32], legacy);
-        Assert.Same(legacy, ReadoutSource.Legacy(legacy));
-        view.Receive(legacy);
-        Assert.True(view.HasBot);
-        Assert.True(view.HasMetrics);
-        Assert.False(view.HasRegions);
-        Assert.Contains("waiting for the crewmate", view.Standby());
-        Assert.Equal("approaches right", view.Decides());
-        Assert.Equal("23 pairings  0 modified weights", view.Learning());
-
-        float[] detailed = ReadoutSource.Legacy(reading, details: true);
-        Assert.Equal(reading[..34], detailed);
-        view.Receive(detailed);
-        Assert.True(view.HasDetails);
-        Assert.False(view.HasRegions);
-
-        view.Receive(reading);
-        Assert.True(view.HasBot);
-        Assert.True(view.HasRegions);
-        Assert.Equal("15 total  1 active  2 suspended", view.Regions());
-        Assert.Equal("3 archived  4 loading  5 failed", view.Archives());
-        Assert.Equal(0f, view.History(BrainView.HistoryLength - 2));
-
-        view.Receive(reading[..32]);
-        Assert.True(view.HasBot);
-        Assert.False(view.HasRegions);
-        Assert.Equal(0f, view[Readout.RegionalTotal]);
-        view.Receive(reading[..37]);
-        Assert.False(view.HasBot);
-        Assert.False(view.HasRegions);
-    }
-
-    [Fact]
-    public void ShowsRegionalCountsWithoutABoundCrewmateOnlyOnNewClients()
+    public void ShowsRegionalCountsWithoutABoundCrewmate()
     {
         var regional = Reading((Readout.Bot, 0), (Readout.RegionalTotal, 9), (Readout.RegionalArchived, 9));
-        Assert.Empty(ReadoutSource.Legacy(regional));
         view.Receive(Reading((Readout.GiantFiberHz, 28)));
         view.Receive(regional);
         Assert.False(view.HasBot);
@@ -342,6 +269,7 @@ public sealed class BrainViewTests
     [InlineData(4, -1f, "Metal 4  busy unavailable  16.0 MiB allocated")]
     [InlineData(2, -1f, "HIP  busy unavailable  16.0 MiB allocated")]
     [InlineData(2, 1.5f, "HIP  busy unavailable  16.0 MiB allocated")]
+    [InlineData(5, -1f, "CUDA  busy unavailable  16.0 MiB allocated")]
     public void InactiveGpuDoesNotClaimMeasuredUtilization(int backend, float busy, string expected)
     {
         view.Receive(Reading((Readout.Backend, backend), (Readout.GpuBusy, busy), (Readout.DeviceMiB, 16f)));

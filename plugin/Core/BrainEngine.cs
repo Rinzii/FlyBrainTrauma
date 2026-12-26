@@ -62,6 +62,7 @@ public sealed unsafe partial class BrainBatch : IDisposable
     private const ushort ContactKind = 3;
     internal const uint StepsPerSecond = 2000;
     private const uint UpdatesPerSecond = 60;
+    private const uint StepsPerWindow = 4;
     private const uint ShutdownMs = 2000;
     public const int MaxBrains = 512;
 
@@ -126,6 +127,8 @@ public sealed unsafe partial class BrainBatch : IDisposable
             window = default;
         }
 
+        public void Rouse() => Check(RouseBrain(batch.engine, Id), "rouse the brain");
+
         public void Reset()
         {
             Check(ResetBrain(batch.engine, Id), "reset the brain");
@@ -186,7 +189,8 @@ public sealed unsafe partial class BrainBatch : IDisposable
         "hip" => DeviceReading.Hip,
         "auto" => DeviceReading.Auto,
         "metal" => DeviceReading.Metal,
-        _ => throw new ArgumentException("FBT_BACKEND must be cpu, hip, metal or auto")
+        "cuda" => DeviceReading.Cuda,
+        _ => throw new ArgumentException("FBT_BACKEND must be cpu, hip, cuda, metal or auto")
     };
 
     public static BrainBatch Load(string graphPath)
@@ -258,7 +262,9 @@ public sealed unsafe partial class BrainBatch : IDisposable
 
     public void Submit(uint round)
     {
-        uint steps = (uint)((UpdateIndex + 1) * StepsPerSecond / UpdatesPerSecond - stepsAsked);
+        // Round the total to avoid drift.
+        ulong due = (UpdateIndex + 1) * StepsPerSecond / UpdatesPerSecond / StepsPerWindow * StepsPerWindow;
+        uint steps = (uint)(due - stepsAsked);
         var header = new FrameHeader { UpdateIndex = UpdateIndex, RoundEpoch = round, StepsOwed = steps };
         WaitMs = 0;
         if (!TryBegin(header, out Observation* records))
@@ -275,6 +281,8 @@ public sealed unsafe partial class BrainBatch : IDisposable
             Slot slot = slots.GetValueAtIndex(i);
             Stimulus? seen = slot.Seen;
             CrewStimulus crew = slot.Crew;
+
+            // Skipping a record leaves learning on.
             if (!seen.HasValue && crew == default && Learning)
             {
                 continue;
@@ -312,9 +320,9 @@ public sealed unsafe partial class BrainBatch : IDisposable
             slots.GetValueAtIndex(i).Latest = null;
         }
 
+        // The HUD needs every slice, oldest first.
         for (uint i = 0; i < count; ++i)
         {
-            // Records arrive oldest first so the last match is the newest.
             ref Command command = ref records[i];
             if (slots.TryGetValue(command.BrainId, out Slot? slot) && command.BodyHandle == slot.Id &&
                 command.BindingVersion == 1 && command.UpdateIndex >= slot.Since)
@@ -396,6 +404,9 @@ public sealed unsafe partial class BrainBatch : IDisposable
 
     [LibraryImport(AbiCheck.LibraryName, EntryPoint = "fbt_brain_release")]
     private static partial uint ReleaseBrain(IntPtr engine, ulong brainId);
+
+    [LibraryImport(AbiCheck.LibraryName, EntryPoint = "fbt_brain_rouse")]
+    private static partial uint RouseBrain(IntPtr engine, ulong brainId);
 
     [LibraryImport(AbiCheck.LibraryName, EntryPoint = "fbt_brain_reset")]
     private static partial uint ResetBrain(IntPtr engine, ulong brainId);

@@ -1,6 +1,8 @@
 #include "fbt_kernel.inc"
 #include "hip_api.hpp"
 
+#include <ccmath/ext/clamp.hpp>
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -19,8 +21,8 @@ namespace fbt::gpu
 
             void initialize(fbt_device &device)
             {
-                auto &api       = *m_api;
-                device.fallback = FBT_DEVICE_NO_TARGET;
+                auto &api             = *m_api;
+                device.fallback       = FBT_DEVICE_NO_TARGET;
                 const auto properties = hip::select(api);
 
                 device.fallback = FBT_DEVICE_MODULE;
@@ -29,10 +31,10 @@ namespace fbt::gpu
                 mark("hipModuleGetFunction");
                 m_width           = device.threads;
                 const auto suffix = std::to_string(m_width);
-                check(api.hipModuleGetFunction(&m_sparse, m_module, ("fbt_sparse_" + suffix).c_str()));
-                check(api.hipModuleGetFunction(&m_start, m_module, ("fbt_start_" + suffix).c_str()));
-                check(api.hipModuleGetFunction(&m_step, m_module, ("fbt_step_" + suffix).c_str()));
-                check(api.hipModuleGetFunction(&m_integrate, m_module, "fbt_integrate"));
+                check(api.hipModuleGetFunction(&m_open, m_module, ("fbt_open_" + suffix).c_str()));
+                check(api.hipModuleGetFunction(&m_advance, m_module, ("fbt_advance_" + suffix).c_str()));
+                check(api.hipModuleGetFunction(&m_deliver, m_module, ("fbt_deliver_" + suffix).c_str()));
+                check(api.hipModuleGetFunction(&m_settle, m_module, ("fbt_settle_" + suffix).c_str()));
                 mark("hipStreamCreateWithFlags");
                 check(api.hipStreamCreateWithFlags(&m_stream, hipStreamNonBlocking));
                 mark("hipEventCreateWithFlags");
@@ -110,17 +112,17 @@ namespace fbt::gpu
                 auto &api = *m_api;
                 mark("hipSetDevice");
                 check(api.hipSetDevice(api.index));
-                auto *in  = inputs.device.get();
-                auto *out = outputs.device.get();
-                const auto grid = dispatch_grid(inputs, layout, reading.batch, lanes);
-                const auto n = static_cast<std::size_t>(reading.batch);
+                auto *in           = inputs.device.get();
+                auto *out          = outputs.device.get();
+                const auto windows = static_cast<const Job *>(inputs.host.get())->windows;
+                const auto n       = static_cast<std::size_t>(reading.batch);
                 mark("hipEventRecord before upload");
                 check(api.hipEventRecord(m_events[0], m_stream));
                 mark("hipMemcpyAsync upload");
                 check(api.hipMemcpyAsync(in, inputs.host.get(), n * layout.input_stride, hipMemcpyHostToDevice, m_stream));
                 mark("hipEventRecord before kernels");
                 check(api.hipEventRecord(m_events[1], m_stream));
-                submit({graph, in, out, reading.batch, grid.groups, grid.steps});
+                submit({graph, in, out, reading.batch, windows});
                 mark("hipEventRecord after kernels");
                 check(api.hipEventRecord(m_events[2], m_stream));
                 mark("hipMemcpyAsync download");
@@ -129,7 +131,7 @@ namespace fbt::gpu
                 check(api.hipEventRecord(m_events[3], m_stream));
 
                 const auto wait = Clock::now();
-                mark(!grid.groups ? "hipEventSynchronize (sparse)" : m_capture ? "hipEventSynchronize (graph)" : "hipEventSynchronize (split)");
+                mark(m_capture ? "hipEventSynchronize (graph)" : "hipEventSynchronize (split)");
                 check(api.hipEventSynchronize(m_events[3]));
                 const auto end  = Clock::now();
                 reading.sync_ms = std::chrono::duration<float, std::milli>(end - wait).count();
@@ -138,13 +140,14 @@ namespace fbt::gpu
                 check(api.hipEventElapsedTime(&reading.kernel_ms, m_events[1], m_events[2]));
                 check(api.hipEventElapsedTime(&reading.download_ms, m_events[2], m_events[3]));
                 const auto wall = std::chrono::duration<float, std::milli>(end - m_previous).count();
-                reading.busy    = reading.dispatches && wall > 0 ? std::clamp(reading.kernel_ms / wall, 0.0f, 1.0f) : -1.0f;
+                reading.busy    = reading.dispatches && wall > 0 ? ccm::ext::clamp(reading.kernel_ms / wall, 0.0f, 1.0f) : -1.0f;
                 m_previous      = end;
-                reading.dispatches += grid.groups ? 1 + 2 * grid.steps : 1;
+                reading.dispatches += 2 + 2 * windows;
                 if (m_frames++ % 60 == 0)
                 {
                     measure_memory(reading);
                 }
+
                 mark("checking GPU output");
             }
 
@@ -157,8 +160,7 @@ namespace fbt::gpu
                 void *inputs;
                 void *outputs;
                 std::uint32_t batch;
-                std::uint32_t groups;
-                std::uint32_t steps;
+                std::uint32_t windows;
 
                 bool operator==(const Launch &) const = default;
             };
@@ -171,24 +173,20 @@ namespace fbt::gpu
 
             void encode(Launch work)
             {
-                mark(work.groups ? "hipModuleLaunchKernel (split)" : "hipModuleLaunchKernel (sparse)");
-                auto stride = work.groups * lanes;
-                std::array<void *, 4> args{&work.graph, &work.inputs, &work.outputs, &stride};
-                const auto batch = [&](hipFunction_t kernel)
-                { check(m_api->hipModuleLaunchKernel(kernel, work.batch, 1, 1, m_width, 1, 1, 0, m_stream, args.data(), nullptr)); };
+                mark("hipModuleLaunchKernel (split)");
+                std::uint32_t window = 0;
+                std::array<void *, 4> args{&work.graph, &work.inputs, &work.outputs, &window};
+                const auto launch = [&](hipFunction_t kernel, std::uint32_t threads)
+                { check(m_api->hipModuleLaunchKernel(kernel, threads / m_width, work.batch, 1, m_width, 1, 1, 0, m_stream, args.data(), nullptr)); };
 
-                if (!work.groups)
+                launch(m_open, m_width);
+                for (; window < work.windows; ++window)
                 {
-                    batch(m_sparse);
-                    return;
+                    launch(m_advance, lanes);
+                    launch(m_deliver, lanes);
                 }
 
-                batch(m_start);
-                for (std::uint32_t i = 0; i < work.steps; ++i)
-                {
-                    check(m_api->hipModuleLaunchKernel(m_integrate, work.groups, work.batch, 1, lanes, 1, 1, 0, m_stream, args.data(), nullptr));
-                    batch(m_step);
-                }
+                launch(m_settle, lanes);
             }
 
             hipGraphExec_t capture(Launch work)
@@ -232,7 +230,7 @@ namespace fbt::gpu
 
             void submit(Launch work)
             {
-                if (!work.groups || !m_capture)
+                if (!m_capture)
                 {
                     encode(work);
                     return;
@@ -277,11 +275,10 @@ namespace fbt::gpu
             std::atomic<const char *> &m_stage;
             std::shared_ptr<hip::Api> m_api = std::make_shared<hip::Api>();
             hipModule_t m_module{};
-            static constexpr std::uint32_t lanes = 256;
-            hipFunction_t m_sparse{};
-            hipFunction_t m_start{};
-            hipFunction_t m_integrate{};
-            hipFunction_t m_step{};
+            hipFunction_t m_open{};
+            hipFunction_t m_advance{};
+            hipFunction_t m_deliver{};
+            hipFunction_t m_settle{};
             std::array<Prepared, 4> m_cache{};
             std::size_t m_next   = 0;
             std::size_t m_frames = 0;
@@ -298,5 +295,13 @@ namespace fbt::gpu
         auto driver = std::make_unique<Radeon>(stage);
         driver->initialize(device);
         return driver;
+    }
+
+    bool hip_available()
+    {
+        hip::Api api;
+        hip::select(api);
+
+        return api.index >= 0;
     }
 }

@@ -1,7 +1,9 @@
 #include "brain.hpp"
 #include "workload.hpp"
 
-#include <algorithm>
+#include <ccmath/math/basic/max.hpp>
+#include <ccmath/math/basic/min.hpp>
+
 #include <atomic>
 #include <charconv>
 #include <cstdint>
@@ -44,42 +46,46 @@ namespace
                 continue;
             }
 
-            for (std::uint32_t s = 0; s < steps; ++s)
+            for (std::uint32_t s = 0; s < steps; s += fbt::window_steps)
             {
-                brain.advance(looming, 1, crew);
-                const auto spikes   = network.last_step_spikes();
-                std::uint32_t edges = 0;
-                for (const auto neuron: spikes)
+                brain.advance(looming, fbt::window_steps, crew);
+                std::uint32_t spikes = 0;
+                std::uint32_t edges  = 0;
+                for (std::uint32_t neuron = 0; neuron < graph.neuron_count; ++neuron)
                 {
-                    if (graph.sign[neuron] == 0)
+                    const auto fired = network.spikes(neuron);
+                    spikes += fired;
+                    if (fired == 0 || graph.sign[neuron] == 0)
                     {
                         continue;
                     }
 
                     const auto begin = graph.row_ptr[neuron];
                     const auto end   = graph.row_ptr[neuron + 1];
-                    edges += end - begin;
-                    activity.max_row = std::max(activity.max_row, end - begin);
+                    edges += fired * (end - begin);
+                    activity.max_row = ccm::max(activity.max_row, end - begin);
                     for (auto k = begin; k < end; ++k)
                     {
                         const auto target = graph.post_idx[k];
-                        if (hits[target]++ == 0)
+                        if (hits[target] == 0)
                         {
                             targets.push_back(target);
                         }
+
+                        hits[target] += fired;
                     }
                 }
 
                 activity.active += network.active_count();
-                activity.spikes += spikes.size();
+                activity.spikes += spikes;
                 activity.edges += edges;
                 activity.destinations += targets.size();
-                activity.max_active = std::max(activity.max_active, network.active_count());
-                activity.max_spikes = std::max(activity.max_spikes, static_cast<std::uint32_t>(spikes.size()));
-                activity.max_edges  = std::max(activity.max_edges, edges);
+                activity.max_active = ccm::max(activity.max_active, network.active_count());
+                activity.max_spikes = ccm::max(activity.max_spikes, spikes);
+                activity.max_edges  = ccm::max(activity.max_edges, edges);
                 for (const auto target: targets)
                 {
-                    activity.max_fan_in = std::max(activity.max_fan_in, hits[target]);
+                    activity.max_fan_in = ccm::max(activity.max_fan_in, hits[target]);
                     hits[target]        = 0;
                 }
                 targets.clear();
@@ -122,7 +128,7 @@ int main(int argc, char **argv)
     std::atomic<std::uint32_t> next{};
     {
         std::vector<std::jthread> workers;
-        for (std::uint32_t worker = 0; worker < std::min({brains, 8u, std::max(std::thread::hardware_concurrency(), 1u)}); ++worker)
+        for (std::uint32_t worker = 0; worker < ccm::min(ccm::min(brains, 8u), ccm::max(std::thread::hardware_concurrency(), 1u)); ++worker)
         {
             workers.emplace_back(
                 [&]
@@ -148,11 +154,11 @@ int main(int argc, char **argv)
         sum.spikes += t.spikes;
         sum.edges += t.edges;
         sum.destinations += t.destinations;
-        sum.max_active = std::max(sum.max_active, t.max_active);
-        sum.max_spikes = std::max(sum.max_spikes, t.max_spikes);
-        sum.max_edges  = std::max(sum.max_edges, t.max_edges);
-        sum.max_fan_in = std::max(sum.max_fan_in, t.max_fan_in);
-        sum.max_row    = std::max(sum.max_row, t.max_row);
+        sum.max_active = ccm::max(sum.max_active, t.max_active);
+        sum.max_spikes = ccm::max(sum.max_spikes, t.max_spikes);
+        sum.max_edges  = ccm::max(sum.max_edges, t.max_edges);
+        sum.max_fan_in = ccm::max(sum.max_fan_in, t.max_fan_in);
+        sum.max_row    = ccm::max(sum.max_row, t.max_row);
     }
 
     const auto steps = fbt::workload::steps(static_cast<std::uint64_t>(warmup) + measured) - fbt::workload::steps(warmup);

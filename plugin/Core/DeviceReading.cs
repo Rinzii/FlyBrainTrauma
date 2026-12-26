@@ -11,6 +11,7 @@ public unsafe struct DeviceReading
     internal const uint Hip = 2;
     internal const uint Auto = 3;
     internal const uint Metal = 4;
+    internal const uint Cuda = 5;
 
     public uint Requested;
     public uint Backend;
@@ -46,8 +47,10 @@ public unsafe struct DeviceReading
         }
     }
 
-    internal readonly bool UsesGpu => Backend is Hip or Metal;
+    internal readonly bool UsesGpu => IsGpu(Backend);
     internal readonly bool HasBusy => UsesGpu && Busy is >= 0f and <= 1f;
+
+    internal static bool IsGpu(uint id) => id is Hip or Metal or Cuda;
 
     internal static string BackendName(uint id) => id switch
     {
@@ -55,18 +58,25 @@ public unsafe struct DeviceReading
         Hip => "HIP",
         Auto => "auto",
         Metal => "Metal 4",
+        Cuda => "CUDA",
         _ => "unavailable"
     };
 
-    private readonly bool RequestedMetal => Requested == Metal || Requested == Auto && OperatingSystem.IsMacOS();
-    private readonly string Accelerator => RequestedMetal ? "Metal 4" : "HIP";
+    private readonly uint Sought => Requested == Auto && OperatingSystem.IsMacOS() ? Metal : Requested;
+    private readonly string Accelerator => IsGpu(Sought) ? BackendName(Sought) : "GPU";
 
     public readonly string Reason => Fallback switch
     {
         0 => "",
         1 => $"{Accelerator} not built for this platform",
         2 => $"{Accelerator} runtime unavailable",
-        3 => RequestedMetal ? "no Metal 4 device" : "no gfx1030 device",
+        3 => Sought switch
+        {
+            Metal => "no Metal 4 device",
+            Hip => "no gfx1030 device",
+            Cuda => "no supported NVIDIA device",
+            _ => "no supported GPU"
+        },
         4 => $"{Accelerator} kernel could not load",
         5 => "insufficient device or staging memory",
         6 => $"connectome outside packed {Accelerator} limits",
@@ -86,7 +96,7 @@ public unsafe struct DeviceReading
         string report = $", {Threads} threads, {Dispatches} dispatches, {load}";
         if (Dispatches > 0)
         {
-            if (Backend == Hip)
+            if (Backend is Hip or Cuda)
             {
                 report += FormattableString.Invariant($", kernel {KernelMs:F2} ms, upload {UploadMs:F2} ms, download {DownloadMs:F2} ms");
             }
@@ -99,7 +109,7 @@ public unsafe struct DeviceReading
         }
 
         report += FormattableString.Invariant($", {AllocatedBytes / 1048576.0:F1} MiB allocated");
-        if (Backend == Hip && TotalBytes != 0)
+        if (Backend is Hip or Cuda && TotalBytes != 0)
         {
             report += FormattableString.Invariant($", {FreeBytes / 1048576.0:F1}/{TotalBytes / 1048576.0:F1} MiB free");
         }

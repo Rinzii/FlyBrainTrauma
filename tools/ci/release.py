@@ -72,8 +72,8 @@ def project_source(name):
     if name in bootstrap.DEPENDENCIES:
         return True
 
-    if name.startswith(("engine/src/", "engine/include/", "engine/tests/")):
-        return path.suffix in {".c", ".cpp", ".h", ".hpp", ".mm", ".metal", ".hip", ".exports", ".inc"}
+    if name.startswith(("engine/src/", "engine/include/", "engine/tests/", "engine/vendor/")):
+        return path.suffix in {".c", ".cpp", ".h", ".hpp", ".mm", ".metal", ".hip", ".cuda", ".exports", ".inc"}
     if name.startswith("engine/cmake/"):
         return path.suffix == ".cmake"
     if name.startswith(("plugin/Core/", "plugin/Server/", "plugin/Client/", "plugin/Shared/", "plugin/Tests/")):

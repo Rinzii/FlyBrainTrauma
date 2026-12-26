@@ -9,11 +9,12 @@ add_library(fbt_core STATIC
     src/looming.cpp
     src/decoder.cpp
     src/brain.cpp)
-target_include_directories(fbt_core PUBLIC include src)
+target_include_directories(fbt_core PUBLIC include src vendor)
 target_link_libraries(fbt_core PUBLIC ccmath::ccmath fbt_options)
 set_target_properties(fbt_core PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 
-file(GLOB FBT_BUILD_INPUTS "${CMAKE_CURRENT_SOURCE_DIR}/src/*" "${CMAKE_CURRENT_SOURCE_DIR}/include/*")
+# The library checks the helper's build ID before they exchange engine records.
+file(GLOB_RECURSE FBT_BUILD_INPUTS "${CMAKE_CURRENT_SOURCE_DIR}/src/*" "${CMAKE_CURRENT_SOURCE_DIR}/include/*" "${CMAKE_CURRENT_SOURCE_DIR}/vendor/*")
 list(SORT FBT_BUILD_INPUTS)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${FBT_BUILD_INPUTS})
 set(FBT_BUILD_TEXT "")
@@ -22,11 +23,15 @@ foreach (input IN LISTS FBT_BUILD_INPUTS)
     string(APPEND FBT_BUILD_TEXT "${input_hash}")
 endforeach ()
 option(FBT_ENABLE_HIP "Include the gfx1030 backend on Windows or Linux x64" OFF)
+option(FBT_ENABLE_CUDA "Include the NVIDIA backend on Windows or Linux x64" OFF)
 option(FBT_ENABLE_METAL "Include the Metal 4 backend on macOS 27" ${APPLE})
 if (FBT_ENABLE_HIP)
     string(APPEND FBT_BUILD_TEXT "HIP")
 elseif (FBT_ENABLE_METAL)
     string(APPEND FBT_BUILD_TEXT "Metal4")
+endif ()
+if (FBT_ENABLE_CUDA)
+    string(APPEND FBT_BUILD_TEXT "CUDA")
 endif ()
 string(SHA256 FBT_BUILD_HASH "${FBT_BUILD_TEXT}")
 string(SUBSTRING "${FBT_BUILD_HASH}" 0 16 FBT_BUILD_ID)
@@ -37,17 +42,20 @@ if (WIN32)
     set_target_properties(fbt PROPERTIES PREFIX "")
 endif ()
 
-if (FBT_ENABLE_METAL OR FBT_ENABLE_HIP)
+if (FBT_ENABLE_METAL OR FBT_ENABLE_HIP OR FBT_ENABLE_CUDA)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set(FBT_EMBED "${PROJECT_SOURCE_DIR}/tools/scripts/build_kernel.py")
     target_include_directories(fbt PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 endif ()
 
-if (FBT_ENABLE_HIP)
+if (FBT_ENABLE_HIP OR FBT_ENABLE_CUDA)
     string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" FBT_PROCESSOR)
     if (NOT (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux") OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR NOT (FBT_PROCESSOR STREQUAL "amd64" OR FBT_PROCESSOR STREQUAL "x86_64"))
-        message(FATAL_ERROR "FBT_ENABLE_HIP requires Windows or Linux x64")
+        message(FATAL_ERROR "FBT_ENABLE_HIP and FBT_ENABLE_CUDA require Windows or Linux x64")
     endif ()
+endif ()
+
+if (FBT_ENABLE_HIP)
     set(FBT_HIP_ROOT "$ENV{HIP_PATH}")
     if (NOT FBT_HIP_ROOT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         set(FBT_HIP_ROOT "$ENV{ROCM_PATH}")
@@ -60,12 +68,16 @@ if (FBT_ENABLE_HIP)
     set(FBT_KERNEL "${CMAKE_CURRENT_BINARY_DIR}/fbt_kernel.inc")
     add_custom_command(OUTPUT "${FBT_KERNEL}"
         COMMAND Python3::Interpreter -I -B "${FBT_EMBED}" "${FBT_HIP_COMPILER}" "${CMAKE_CURRENT_SOURCE_DIR}/src/sparse.hip" "${FBT_KERNEL}"
-        DEPENDS "${FBT_EMBED}" src/sparse.hip src/sparse_kernel.hpp src/gpu_layout.hpp src/rng.hpp VERBATIM)
+        DEPENDS "${FBT_EMBED}" src/sparse.hip src/sparse_kernel.hpp src/gpu_layout.hpp src/neuron.hpp src/rng.hpp VERBATIM)
     target_sources(fbt PRIVATE src/hip_driver.cpp "${FBT_KERNEL}")
     target_include_directories(fbt SYSTEM PRIVATE ${FBT_HIP_HEADERS})
     target_compile_definitions(fbt PRIVATE FBT_ENABLE_HIP __HIP_PLATFORM_AMD__)
     target_link_libraries(fbt PRIVATE ${CMAKE_DL_LIBS})
     include(cmake/HipBlas.cmake)
+endif ()
+
+if (FBT_ENABLE_CUDA)
+    include(cmake/Cuda.cmake)
 endif ()
 
 if (FBT_ENABLE_METAL)
@@ -85,7 +97,12 @@ elseif (CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set_property(TARGET fbt APPEND PROPERTY LINK_DEPENDS "${FBT_EXPORTS}")
 endif ()
 
+set(FBT_GRAPH_PATH "${PROJECT_SOURCE_DIR}/cache/malecns-v1.0.fbg" CACHE FILEPATH "Converted graph for the data tests")
 include(GoogleTest)
+
+if (APPLE AND CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64")
+    include(cmake/Helper.cmake)
+endif ()
 
 add_executable(fbt_unit_tests
     tests/test_constants.cpp
@@ -96,7 +113,8 @@ add_executable(fbt_unit_tests
     tests/test_looming.cpp
     tests/test_decoder.cpp
     tests/test_brain.cpp
-    tests/test_allocation.cpp)
+    tests/test_allocation.cpp
+    tests/test_amx.cpp)
 target_include_directories(fbt_unit_tests PRIVATE tests)
 target_link_libraries(fbt_unit_tests PRIVATE fbt_core gtest_main)
 gtest_discover_tests(fbt_unit_tests)
@@ -112,7 +130,6 @@ if (NOT WIN32)
     add_test(NAME fbt_exports COMMAND Python3::Interpreter -I "${PROJECT_SOURCE_DIR}/tools/scripts/check_exports.py" $<TARGET_FILE:fbt> "${CMAKE_CURRENT_SOURCE_DIR}/include/fbt.h")
 endif ()
 
-set(FBT_GRAPH_PATH "${PROJECT_SOURCE_DIR}/cache/malecns-v1.0.fbg" CACHE FILEPATH "Converted graph for the data tests")
 add_executable(fbt_worker_tests tests/data_main.cpp tests/data_worker.cpp ${FBT_RUNTIME})
 target_compile_definitions(fbt_worker_tests PRIVATE FBT_BUILDING_LIBRARY FBT_WORKER_TESTS FBT_BUILD_ID=0x${FBT_BUILD_ID}ull)
 target_include_directories(fbt_worker_tests PRIVATE tests)

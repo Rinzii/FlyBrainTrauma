@@ -20,11 +20,12 @@ extern "C" {
     #define FBT_NOEXCEPT
 #endif
 
-#define FBT_ABI_VERSION 2u
+#define FBT_ABI_VERSION 1u
 #define FBT_MEMORY_VERSION 1u
 #define FBT_MAX_STEPS_PER_FRAME 400u
+#define FBT_STEPS_PER_WINDOW 4u
 
-/* Calls on one engine must not overlap. Its brains run on a worker thread it owns. */
+/* Calls on the same engine must not overlap. Submitted frames run asynchronously. */
 typedef struct fbt_engine fbt_engine;
 typedef struct fbt_snapshot fbt_snapshot;
 typedef uint32_t fbt_status;
@@ -47,6 +48,7 @@ enum
     FBT_BACKEND_HIP    = 2,
     FBT_BACKEND_AUTO   = 3,
     FBT_BACKEND_METAL  = 4,
+    FBT_BACKEND_CUDA   = 5,
 };
 
 enum
@@ -154,7 +156,7 @@ typedef struct fbt_command
     uint32_t flags;
     /* Thrust runs from 0 to 1. */
     float thrust;
-    /* Turn runs from -1 to 1. Positive turns the heading toward the body's right side. */
+    /* Turn ranges from -1 (left) to 1 (right). */
     float turn;
     float lc4_hz[2];
     float lplc2_hz[2];
@@ -260,9 +262,11 @@ typedef struct fbt_memory
     uint32_t eligible;
 } fbt_memory;
 
+/* Each experience goes at the same index as its observation. */
 FBT_API fbt_status fbt_frame_experiences(fbt_engine *engine, fbt_experience **experiences) FBT_NOEXCEPT;
 FBT_API fbt_status fbt_memory_read(fbt_engine *engine, uint64_t brain_id, fbt_memory *reading) FBT_NOEXCEPT;
 FBT_API fbt_status fbt_snapshot_start(fbt_engine *engine, uint64_t brain_id, uint32_t loading, fbt_snapshot **snapshot) FBT_NOEXCEPT;
+/* FBT_CAPACITY means the save is still pending. The bytes stay valid until fbt_snapshot_free. */
 FBT_API fbt_status fbt_snapshot_read(fbt_snapshot *snapshot, const uint8_t **bytes, uint32_t *size) FBT_NOEXCEPT;
 FBT_API fbt_status fbt_snapshot_decode(fbt_snapshot *snapshot, const uint8_t *bytes, uint32_t size) FBT_NOEXCEPT;
 FBT_API fbt_status fbt_snapshot_install(fbt_engine *engine, fbt_snapshot *snapshot) FBT_NOEXCEPT;
@@ -271,6 +275,7 @@ FBT_API void fbt_snapshot_free(fbt_snapshot *snapshot) FBT_NOEXCEPT;
 typedef struct fbt_activity fbt_activity;
 
 FBT_API fbt_status fbt_activity_start(fbt_engine *engine, uint64_t brain_id, uint32_t channels, int64_t *body_ids, fbt_activity **activity) FBT_NOEXCEPT;
+/* FBT_CAPACITY means the queue is empty. The missed count is cumulative. */
 FBT_API fbt_status fbt_activity_read(
     fbt_activity *activity, uint32_t *counts, uint32_t channels, uint64_t *step, uint32_t *steps, uint32_t *missed) FBT_NOEXCEPT;
 FBT_API void fbt_activity_free(fbt_activity *activity) FBT_NOEXCEPT;
@@ -279,6 +284,7 @@ FBT_API fbt_status fbt_correlate(uint32_t backend, const float *readings, uint32
 FBT_API uint32_t fbt_abi_version(void) FBT_NOEXCEPT;
 FBT_API uint32_t fbt_memory_version(void) FBT_NOEXCEPT;
 FBT_API uint64_t fbt_build_id(void) FBT_NOEXCEPT;
+FBT_API uint32_t fbt_supported_backends(void) FBT_NOEXCEPT;
 FBT_API fbt_status fbt_layout(uint32_t type_id, uint32_t *size, uint32_t *alignment) FBT_NOEXCEPT;
 
 FBT_API fbt_status fbt_engine_create(const fbt_engine_config *config, fbt_engine **engine) FBT_NOEXCEPT;
@@ -293,12 +299,14 @@ FBT_API fbt_status fbt_graph_load(fbt_engine *engine, const char *utf8_path) FBT
 
 FBT_API fbt_status fbt_brain_create(fbt_engine *engine, const fbt_brain_config *config) FBT_NOEXCEPT;
 FBT_API fbt_status fbt_brain_release(fbt_engine *engine, uint64_t brain_id) FBT_NOEXCEPT;
+FBT_API fbt_status fbt_brain_rouse(fbt_engine *engine, uint64_t brain_id) FBT_NOEXCEPT;
 FBT_API fbt_status fbt_brain_reset(fbt_engine *engine, uint64_t brain_id) FBT_NOEXCEPT;
 FBT_API fbt_status fbt_brains_reset_all(fbt_engine *engine) FBT_NOEXCEPT;
 FBT_API fbt_status fbt_channel_mute(fbt_engine *engine, uint64_t brain_id, uint32_t muted) FBT_NOEXCEPT;
 
 /* Records stay writable until fbt_frame_submit. A full ring returns FBT_CAPACITY. */
 FBT_API fbt_status fbt_frame_begin(fbt_engine *engine, const fbt_frame_header *header, fbt_observation **records, uint32_t *capacity) FBT_NOEXCEPT;
+/* Same as fbt_frame_begin but waits for space in the ring. */
 FBT_API fbt_status fbt_frame_wait(fbt_engine *engine, const fbt_frame_header *header, fbt_observation **records, uint32_t *capacity) FBT_NOEXCEPT;
 FBT_API fbt_status fbt_frame_submit(fbt_engine *engine, uint32_t count) FBT_NOEXCEPT;
 
@@ -309,6 +317,12 @@ FBT_API fbt_status fbt_commands_release(fbt_engine *engine) FBT_NOEXCEPT;
 FBT_API fbt_status fbt_stats_read(fbt_engine *engine, fbt_stats *stats) FBT_NOEXCEPT;
 FBT_API fbt_status fbt_worker_detail(fbt_engine *engine, char *detail, uint32_t capacity) FBT_NOEXCEPT;
 FBT_API fbt_status fbt_device_read(fbt_engine *engine, fbt_device *device) FBT_NOEXCEPT;
+
+FBT_API float fbt_exp(float value) FBT_NOEXCEPT;
+FBT_API float fbt_log(float value) FBT_NOEXCEPT;
+FBT_API float fbt_cos(float value) FBT_NOEXCEPT;
+FBT_API float fbt_atan(float value) FBT_NOEXCEPT;
+FBT_API float fbt_sqrt(float value) FBT_NOEXCEPT;
 
 #ifdef __cplusplus
 }

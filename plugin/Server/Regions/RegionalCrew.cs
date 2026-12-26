@@ -174,7 +174,7 @@ internal sealed partial class FlyCrew
                     distance = Math.Min(distance, Vector2.DistanceSquared(bot.WorldPosition, anchor));
                 }
 
-                distance = ConvertUnits.ToSimUnits(MathF.Sqrt(distance));
+                distance = ConvertUnits.ToSimUnits(CcMath.Sqrt(distance));
                 bool traveling = category == "traveler";
                 var home = NpcIdentity.Home(bot);
                 bool docked = main != null && home != null && (home == main || main.IsConnectedTo(home));

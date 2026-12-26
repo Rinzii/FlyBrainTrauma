@@ -75,7 +75,7 @@ public sealed class ServerProfileTests
         DeviceReading device = engine.Device;
         Assert.Equal(BrainBatch.ChooseBackend(Environment.GetEnvironmentVariable("FBT_BACKEND")), device.Requested);
         Assert.Contains($"latest {DeviceReading.BackendName(device.Backend)}", report);
-        uint platformGpu = OperatingSystem.IsMacOS() ? DeviceReading.Metal : DeviceReading.Hip;
+        uint[] platformGpus = OperatingSystem.IsMacOS() ? [DeviceReading.Metal] : [DeviceReading.Hip, DeviceReading.Cuda];
         if (device.Requested == DeviceReading.Cpu)
         {
             Assert.Equal(DeviceReading.Cpu, device.Backend);
@@ -89,8 +89,8 @@ public sealed class ServerProfileTests
         }
         else
         {
-            Assert.Equal(platformGpu, device.Backend);
-            Assert.True(device.Requested == DeviceReading.Auto || device.Requested == platformGpu);
+            Assert.Contains(device.Backend, platformGpus);
+            Assert.True(device.Requested == DeviceReading.Auto || device.Requested == device.Backend);
         }
         Assert.Contains("batch 1, 0 queued", report);
         Assert.Contains("regional 1 active, 2 suspended, 3 archived, 4 loading, 5 failed, 15 total", report);
@@ -99,6 +99,7 @@ public sealed class ServerProfileTests
     [Theory]
     [InlineData(2u, "HIP")]
     [InlineData(4u, "Metal 4")]
+    [InlineData(5u, "CUDA")]
     public void ShowsCpuFallbackWithoutClaimingGpuUtilization(uint requested, string backend)
     {
         profile.Run("on");

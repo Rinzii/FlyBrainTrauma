@@ -4,11 +4,12 @@ namespace FlyBrainTrauma;
 
 public enum OverlayHeader
 {
-    Watch,
-    Reading,
-    Matrix,
-    Inspect,
-    Population,
+    Version = 0,
+    Watch = 1,
+    Matrix = 2,
+    Population = 3,
+    Payroll = 4,
+    Last = 255,
 }
 
 internal static class OverlayCommand
@@ -17,25 +18,25 @@ internal static class OverlayCommand
     public const string Help = "fbt debug hud [all|compact|detailed|focus|matrix|next|prev|off]. Use fbt watch <name> to pick a fly. fbt benchmark [full|status|cancel|apply|reset], fbt backend [auto].";
 }
 
-public struct WatchRequest : INetSerializableStruct
+public struct VersionMessage : INetSerializableStruct
 {
-    [NetworkSerialize]
-    public bool On;
+    [NetworkSerialize] public uint Format;
+    [NetworkSerialize] public string Version;
 
-    [NetworkSerialize]
-    public bool Details;
-
-    [NetworkSerialize]
-    public bool Matrix;
-
-    [NetworkSerialize]
-    public bool Regions;
+    internal static VersionMessage Current => new() { Format = OverlayFormat.Number, Version = OverlayFormat.Version };
 }
 
-public struct InspectRequest : INetSerializableStruct
+public struct WatchRequest : INetSerializableStruct
 {
-    [NetworkSerialize] public ushort Page;
+    [NetworkSerialize] public bool On;
+    [NetworkSerialize] public bool Matrix;
     [NetworkSerialize] public bool Focus;
+    [NetworkSerialize] public ushort Page;
+}
+
+public struct PayrollMessage : INetSerializableStruct
+{
+    [NetworkSerialize(ArrayMaxSize = 256)] public ushort[] Flies;
 }
 
 public struct PopulationMessage : INetSerializableStruct
@@ -45,12 +46,6 @@ public struct PopulationMessage : INetSerializableStruct
     [NetworkSerialize] public ushort Total;
     [NetworkSerialize] public ushort Watched;
     [NetworkSerialize(ArrayMaxSize = CrewStream.MaxValues)] public float[] Values;
-}
-
-public struct ReadingMessage : INetSerializableStruct
-{
-    [NetworkSerialize(ArrayMaxSize = (int)Readout.Count)]
-    public float[] Values;
 }
 
 public struct MatrixMessage : INetSerializableStruct

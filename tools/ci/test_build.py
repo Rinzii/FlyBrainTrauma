@@ -114,6 +114,9 @@ class BuildTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build.ctest(self.root)
 
+        report.write_text('<testsuite><testcase name="Abi.Layout" status="run"/><testcase name="Amx.Same" status="notrun"/></testsuite>')
+        self.assertEqual(build.ctest(self.root), 1)
+
     def test_dotnet_requires_nonempty_passing_suite(self):
         reports = self.root / "test-results"
         reports.mkdir()
@@ -183,7 +186,7 @@ class BuildTests(unittest.TestCase):
     def test_server_and_client_share_one_package(self):
         game = self.root / "Barotrauma"
         library = self.root / "libfbt.dylib"
-        with patch.object(build.package, "assemble") as assemble:
+        with patch.object(build.package, "assemble") as assemble, patch.object(build, "add_helper") as helper:
             binaries = build.build_mods(self.root, game, "1.15.41.0", "mac", self.graph, library)
         server = self.root / "managed/server"
         client = self.root / "managed/client/FlyBrainTrauma.Client.dll"
@@ -195,6 +198,7 @@ class BuildTests(unittest.TestCase):
         assemble.assert_called_once_with(server, library, self.graph, build.ROOT / "package", self.root / "mods",
                                          "mac", client_dll=client, game_dir=game, version="1.15.41.0",
                                          mac_x64_references=False)
+        helper.assert_called_once_with(self.root / "mods", self.root / "fbt_helper")
 
     def test_only_product_symbols(self):
         library = self.root / "libfbt.dylib"

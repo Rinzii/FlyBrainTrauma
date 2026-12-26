@@ -37,14 +37,14 @@ class DependencyTests(unittest.TestCase):
     def test_offline_sources_restore_missing_or_changed_files(self):
         with patch("bootstrap.urllib.request.urlopen") as fetch:
             bootstrap.dependencies(self.root)
-            for library in ("ccmath", "googletest", "benchmark"):
+            for library in ("googletest", "benchmark"):
                 self.assertTrue((self.root / library / "LICENSE").is_file())
                 self.assertTrue((self.root / library / "CMakeLists.txt").is_file())
 
             license_path = self.root / "metal-cpp/LICENSE.txt"
             os.utime(license_path, (1, 1))
             stamp = license_path.stat().st_mtime_ns
-            cmake = self.root / "ccmath/CMakeLists.txt"
+            cmake = self.root / "googletest/CMakeLists.txt"
             original = cmake.read_bytes()
             cmake.write_bytes(b"changed")
 
@@ -54,18 +54,18 @@ class DependencyTests(unittest.TestCase):
             fetch.assert_not_called()
 
     def test_archive_digest_checked_before_unpacking(self):
-        name = "ccmath.tar.gz"
+        name = "googletest.tar.gz"
         (self.root / name).write_bytes(b"truncated")
         with patch.multiple(bootstrap, ROOT=self.root, DEPENDENCIES={name: "0" * 64}), \
                 self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
             bootstrap.dependencies(self.root / "build")
 
     def test_dependency_entries_stay_in_their_own_directory(self):
-        for entry, kind in (("other/LICENSE", tarfile.REGTYPE), ("ccmath/../LICENSE", tarfile.REGTYPE),
-                            ("ccmath/link", tarfile.SYMTYPE), ("ccmath/a:b", tarfile.REGTYPE),
-                            ("ccmath/a\\b", tarfile.REGTYPE)):
+        for entry, kind in (("other/LICENSE", tarfile.REGTYPE), ("googletest/../LICENSE", tarfile.REGTYPE),
+                            ("googletest/link", tarfile.SYMTYPE), ("googletest/a:b", tarfile.REGTYPE),
+                            ("googletest/a\\b", tarfile.REGTYPE)):
             with self.subTest(entry=entry):
-                source = self.root / "ccmath.tar.gz"
+                source = self.root / "googletest.tar.gz"
                 with tarfile.open(source, "w:gz") as archive:
                     member = tarfile.TarInfo(entry)
                     member.type = kind
@@ -238,6 +238,16 @@ class BootstrapTests(unittest.TestCase):
             self.assertIn(f"-DFBT_HIP_COMPILER={self.root.as_posix()}/device", flags)
             self.assertIn(f"-DCMAKE_CXX_COMPILER={self.root.as_posix()}/host", flags)
             self.assertIn(f"-DFBT_HIP_HEADERS={self.root.as_posix()}/hip;{self.root.as_posix()}/clr", flags)
+            self.assertNotIn("-DFBT_ENABLE_CUDA=ON", flags)
+
+            os.environ["FBT_CUDA_COMPILER"] = "nvidia"
+            with self.assertRaisesRegex(RuntimeError, "NVPTX"):
+                bootstrap.configure("linux-x64-hip")
+            targets.return_value += "    nvptx64 - NVIDIA PTX 64-bit\n"
+            flags = bootstrap.configure("linux-x64-hip")
+            self.assertIn("-DFBT_ENABLE_HIP=ON", flags)
+            self.assertIn("-DFBT_ENABLE_CUDA=ON", flags)
+            self.assertIn(f"-DFBT_CUDA_COMPILER={self.root.as_posix()}/nvidia", flags)
 
     def test_local_metal_sdk(self):
         with patch.object(sys, "platform", "darwin"), patch.dict(os.environ, {"FBT_METAL_CPP": str(self.root)}), \

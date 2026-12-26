@@ -195,6 +195,8 @@ def run(destination, args):
                     commands = f"gamemode sandbox\nsub Azimuth\nseed {args.seed}\nbotcount {args.bodies}"
                     if args.mode in ("on", "off"):
                         commands += "\nfbt bind auto" if args.script == "autobind" else "\nfbt auto on"
+                    elif args.mode == "zero":
+                        commands += "\nfbt auto off"
                     send(commands + "\nstart")
 
                 if "Round started." in line and ready is None:

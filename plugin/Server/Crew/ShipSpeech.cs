@@ -53,7 +53,7 @@ internal sealed partial class CrewBrain
         }
 
         ShipEvent(Moment.TakeCommand, helm != null && work.Goal?.Task == CrewTask.Operate);
-        ShipEvent(Moment.NavigationLost, helm is { AutoPilot: true, SteeringPath.Unreachable: true } ||
+        ShipEvent(Moment.NavigationLost, helm is { AutoPilot: true, SteeringPath.Unreachable: true } || fly!.OffCourse ||
             helm?.Item.Condition <= 0f || fly!.Navigating && fly.IsCurrentPathUnreachable);
 
         var engineer = helm is { HasPower: false } ? NearbyCrewmate("engineer") : null;

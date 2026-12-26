@@ -1,0 +1,59 @@
+# Azoth Engine License
+
+Copyright (c) 2026 Ian Pike. All rights reserved.
+
+Azoth (the "Software") is proprietary software. No license to copy, modify,
+distribute, or otherwise exercise rights in the Software that require permission
+is granted by its availability, by access to any repository or copy of it, or by
+any means other than a written agreement signed by Ian Pike or by an authorized
+representative acting on his behalf. Without such an agreement, you
+have no license to the Software.
+
+THE SOFTWARE IS PROVIDED WITHOUT WARRANTY OF ANY KIND.
+
+## Azoth Commercial License
+
+The Azoth Commercial License in LicenseRef-Azoth-Commercial.txt sets out the standard terms
+on which the Software may be licensed for use in closed source products. It
+applies only where a written agreement signed by Ian Pike grants it,
+and that agreement may add to or vary its terms. The Azoth Commercial License
+includes a disclaimer of warranties and a limitation of liability in its Sections
+13 through 15. Read it in full before relying on the Software.
+
+## Custom licensing
+
+If the Azoth Commercial License does not fit your needs, custom and alternative
+licensing or service terms are available, for example an OEM redistribution
+license, a source code license, support or maintenance terms, consulting or custom
+development terms, service-level commitments, or terms negotiated for your
+specific use. To arrange custom licensing, contact Ian Pike at ianpike98cs@gmail.com.
+
+## Contributions
+
+Contributions are accepted only under the Azoth Contributor License Agreement in
+CLA.md. Before a contribution may be merged, the contributor must sign that
+Agreement as described in CONTRIBUTING.md. Contributions not covered by a signed
+CLA are not accepted for inclusion in the project. Every contributor must sign,
+including every joint author whose rights are included in the contribution.
+Under that Agreement, the contributor assigns copyright in each contribution
+to Ian Pike and grants the fallback and patent licenses stated there. Those
+rights allow Ian Pike to license and relicense the contributions on separate
+terms, subject to third-party rights and nonwaivable applicable law.
+
+## Third-party components
+
+The Software includes or depends on third-party components that are owned by
+their respective authors and licensed under their own separate terms. Those
+third-party terms continue to apply to the corresponding components whatever
+terms you hold the Software under, and your use of those components must comply
+with them. Nothing in this license grants you any rights in third-party components
+beyond what their own licenses provide, and nothing here modifies or supersedes
+those terms. The applicable third-party licenses and notices are identified in
+the Software's source and accompanying notice files.
+
+## Licensor exemption
+
+Ian Pike, as the copyright holder of the Software, is not bound by the Azoth
+Commercial License when exercising his own rights in the Software. He retains
+the right to use, license, relicense, and distribute the Software on separate
+terms, subject to third-party rights and nonwaivable applicable law.

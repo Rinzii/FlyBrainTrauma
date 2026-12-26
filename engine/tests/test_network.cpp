@@ -1,35 +1,79 @@
+#include "fbt.h"
 #include "model.hpp"
 #include "network.hpp"
 #include "rng.hpp"
 #include "tiny_graph.hpp"
 
+#include <ccmath/math/basic/max.hpp>
+#include <ccmath/math/basic/min.hpp>
+
 #include <gtest/gtest.h>
 
-#include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 using fbt::test::custom_graph;
 
 namespace
 {
-    std::vector<std::uint32_t> run_and_record_spike_steps(fbt::Network &network, std::uint32_t neuron, std::uint32_t steps)
-    {
-        std::vector<std::uint32_t> spike_steps;
-        for (std::uint32_t s = 0; s < steps; ++s)
-        {
-            network.step();
-            for (std::uint32_t spiked: network.last_step_spikes())
-            {
-                if (spiked == neuron)
-                {
-                    spike_steps.push_back(s);
-                }
-            }
-        }
+    const std::vector<fbt::Pulse> pulse{{0, 1}};
 
-        return spike_steps;
+    fbt::Cell arriving(std::uint32_t step, std::int32_t synapses)
+    {
+        fbt::Cell cell{};
+        cell.input[step] = synapses * fbt::whole_synapse;
+
+        return cell;
     }
+}
+
+TEST(Neuron, FiresOnTheStepItsInputArrives)
+{
+    for (std::uint32_t k = 0; k < fbt::window_steps; ++k)
+    {
+        auto cell = arriving(k, 3000);
+        EXPECT_EQ(fbt::advance(cell, fbt::model::dynamics), 1u << k);
+        EXPECT_EQ(cell.state & fbt::refractory_mask, k);
+        EXPECT_EQ(cell.voltage, 0.0f);
+        EXPECT_EQ(cell.current, 0.0f);
+    }
+}
+
+TEST(Neuron, HoldsInputThatArrivesWhileItRecovers)
+{
+    auto cell = arriving(2, 3000);
+    cell.state |= 1u << fbt::forced_shift;
+    EXPECT_EQ(fbt::advance(cell, fbt::model::dynamics), 1u) << "only the forced spike";
+    EXPECT_EQ(cell.state & fbt::refractory_mask, 0u);
+    EXPECT_GT(cell.current, 0.0f);
+    EXPECT_EQ(fbt::advance(cell, fbt::model::dynamics), 1u) << "the held input fires it on the first free step";
+}
+
+TEST(Neuron, SettlesOnceItIsQuietWithNothingWaiting)
+{
+    const auto settles = [](fbt::Cell cell) { return fbt::settle(cell, fbt::model::dynamics); };
+    EXPECT_TRUE(settles({.voltage = 0.02f, .current = -0.02f, .state = fbt::listed_bit}));
+    EXPECT_FALSE(settles({.voltage = 0.021f, .state = fbt::listed_bit}));
+    EXPECT_FALSE(settles({.current = -0.021f, .state = fbt::listed_bit}));
+    EXPECT_FALSE(settles({.state = fbt::listed_bit | 1u}));
+    EXPECT_FALSE(settles(arriving(3, -1)));
+}
+
+TEST(Neuron, NoSliceIsLongEnoughForACurrentToTurnSubnormal)
+{
+    fbt::Cell cell{.voltage = 1.0f, .current = fbt::model::dynamics.faint, .state = fbt::listed_bit};
+    ASSERT_FALSE(fbt::settle(cell, fbt::model::dynamics));
+    EXPECT_EQ(cell.current, 0.0f);
+
+    cell.current = std::nextafter(fbt::model::dynamics.faint, 1.0f);
+    ASSERT_FALSE(fbt::settle(cell, fbt::model::dynamics));
+    for (std::uint32_t step = 0; step < FBT_MAX_STEPS_PER_FRAME; step += fbt::window_steps)
+    {
+        fbt::advance(cell, fbt::model::dynamics);
+    }
+
+    EXPECT_GE(cell.current, std::numeric_limits<float>::min());
 }
 
 TEST(KeyedGenerator, IsAPureFunctionOfSeedStepAndNeuron)
@@ -47,8 +91,8 @@ TEST(KeyedGenerator, IsAPureFunctionOfSeedStepAndNeuron)
     {
         const float u = fbt::rng::uniform(fbt::rng::step_key(3, static_cast<std::uint64_t>(i) / 100), static_cast<std::uint32_t>(i % 100));
         sum += u;
-        smallest = std::min(smallest, u);
-        largest  = std::max(largest, u);
+        smallest = ccm::min(smallest, u);
+        largest  = ccm::max(largest, u);
     }
 
     EXPECT_GE(smallest, 0.0f);
@@ -77,19 +121,17 @@ TEST(Network, PoissonDrivenNeuronFiresNearItsRequestedRate)
     EXPECT_LT(network.total_spikes(), 1150u) << "about 1000 spikes in 10 s at 100 Hz";
 }
 
-TEST(Network, StrongConnectionDrivesItsTargetExactlyOneDelayLater)
+TEST(Network, StrongConnectionDrivesItsTargetOneDelayLater)
 {
     const fbt::Graph graph = custom_graph(2, {{{1, 3000}}, {}}, {1, 1});
     fbt::Network network(graph, 1);
-    const std::vector<std::uint32_t> source{0};
-    network.set_stimulus(source, 1.0e9);
-    network.step();
-    network.clear_stimuli();
-    ASSERT_EQ(network.last_step_spikes().size(), 1u);
-    EXPECT_EQ(network.last_step_spikes()[0], 0u) << "source fires in step 0";
-    const auto target_steps = run_and_record_spike_steps(network, 1, 400);
-    ASSERT_EQ(target_steps.size(), 1u) << "target fires once";
-    EXPECT_EQ(target_steps[0] + 1, static_cast<std::uint32_t>(fbt::model::delay_steps)) << "target fires in step 4";
+    network.run(4, pulse);
+    EXPECT_EQ(network.spikes(0), 1u);
+    EXPECT_EQ(network.spikes(1), 0u);
+    network.run(4);
+    EXPECT_EQ(network.spikes(1), 1u);
+    network.run(400);
+    EXPECT_EQ(network.total_spikes(), 2u) << "each fires once";
     EXPECT_EQ(network.active_count(), 0u) << "everything idles afterwards";
 }
 
@@ -97,11 +139,7 @@ TEST(Network, WeakConnectionIntegratesWithoutFiring)
 {
     const fbt::Graph graph = custom_graph(2, {{{1, 100}}, {}}, {1, 1});
     fbt::Network network(graph, 1);
-    const std::vector<std::uint32_t> source{0};
-    network.set_stimulus(source, 1.0e9);
-    network.step();
-    network.clear_stimuli();
-    network.run(8);
+    network.run(12, pulse);
     EXPECT_GT(network.membrane(1), fbt::model::v_rest + 0.1f) << "target depolarized";
     network.run(400);
     EXPECT_EQ(network.total_spikes(), 1u) << "only the source fired";
@@ -113,47 +151,37 @@ TEST(Network, RefractoryPeriodCapsTheThresholdFiringRate)
     fbt::Network network(graph, 1);
     const std::vector<std::uint32_t> source{0};
     network.set_stimulus(source, 1.0e9);
-    const auto target_steps = run_and_record_spike_steps(network, 1, 400);
-    EXPECT_GE(target_steps.size(), 95u);
-    EXPECT_LE(target_steps.size(), 100u);
-    for (std::size_t k = 1; k < target_steps.size(); ++k)
+    for (std::uint32_t window = 0; window < 100; ++window)
     {
-        EXPECT_GE(target_steps[k] - target_steps[k - 1], static_cast<std::uint32_t>(fbt::model::refractory_steps)) << "spike " << k;
+        const auto before = network.spikes(1);
+        network.run(fbt::model::refractory_steps);
+        EXPECT_LE(network.spikes(1) - before, 1u) << "window " << window;
     }
+
+    EXPECT_EQ(network.spikes(0), 400u) << "forced spikes ignore the refractory period";
+    EXPECT_GE(network.spikes(1), 95u);
 }
 
-TEST(Network, PreservesTheLastSubthresholdStepBetweenInputs)
+TEST(Network, AddsUpInputsThatArriveAtDifferentTimes)
 {
-    const auto graph = custom_graph(3, {{{2, 7}}, {{2, 333}}, {}}, {1, 1, 1});
-    fbt::Network network(graph, 401);
-    const std::uint32_t first[]{0};
-    network.set_stimulus(first, 2000.0);
-    network.step();
-    network.clear_stimuli();
-    network.run(10);
+    const auto graph = custom_graph(2, {{{1, 230}}, {}}, {1, 1});
+    fbt::Network once(graph, 401);
+    once.run(400, pulse);
+    EXPECT_EQ(once.spikes(1), 0u);
 
-    const std::uint32_t second[]{1};
-    network.set_stimulus(second, 2000.0);
-    network.step();
-    network.clear_stimuli();
-    network.run(10);
-    EXPECT_EQ(network.membrane(2), -45.00000762939453125f);
-    EXPECT_EQ(network.spikes(2), 0u);
-
-    network.step();
-    EXPECT_EQ(network.spikes(2), 1u);
+    fbt::Network twice(graph, 401);
+    twice.run(20, pulse);
+    twice.run(400, pulse);
+    EXPECT_EQ(twice.spikes(1), 1u);
 }
 
 TEST(Network, EqualExcitationAndInhibitionArrivingTogetherCancel)
 {
     const fbt::Graph graph = custom_graph(3, {{{2, 3000}}, {{2, 3000}}, {}}, {1, -1, 1});
     fbt::Network network(graph, 1);
-    const std::vector<std::uint32_t> sources{0, 1};
-    network.set_stimulus(sources, 1.0e9);
-    network.step();
-    network.clear_stimuli();
-    network.run(400);
-    EXPECT_EQ(network.spikes(2), 0u) << "target stays silent";
+    const std::vector<fbt::Pulse> both{{0, 1}, {1, 1}};
+    network.run(400, both);
+    EXPECT_EQ(network.total_spikes(), 2u) << "target stays silent";
     EXPECT_EQ(network.active_count(), 0u) << "pending input canceled and everything idles";
 }
 

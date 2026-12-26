@@ -47,22 +47,56 @@ internal enum Readout
 
 internal enum CrewTask
 {
-    Safety,
-    Fire,
-    Leak,
-    Repair,
-    Rescue,
-    Combat,
-    Operate,
-    Follow,
-    Wait,
-    Fetch,
-    Inspect,
-    Socialize,
-    Shutdown,
-    Check,
-    Oxygen,
-    DivingGear
+    Safety = 0,
+    Fire = 1,
+    Leak = 2,
+    Repair = 3,
+    Rescue = 4,
+    Combat = 5,
+    Operate = 6,
+    Follow = 7,
+    Wait = 8,
+    Fetch = 9,
+    Inspect = 10,
+    Socialize = 11,
+    Shutdown = 12,
+    Check = 13,
+    Oxygen = 14,
+    DivingGear = 15,
+    Retreat = 16,
+    Undress = 17,
+    Tidy = 18,
+    Defend = 19,
+    Drain = 20,
+    Reload = 21,
+    Respond = 22,
+    Errand = 23,
+    Prune = 24,
+    Pastime = 25,
+}
+
+internal enum Deed : byte
+{
+    None = 0,
+    Play = 1,
+    Wear = 2,
+    Doff = 3,
+    Give = 4,
+    Buy = 5,
+    Eat = 6,
+    Drink = 7,
+    Rest = 8,
+    Paint = 9,
+    Clean = 10,
+    Switch = 11,
+    Look = 12,
+    Pet = 13,
+    Learn = 14,
+    Want = 15,
+    Watch = 16,
+    Laze = 17,
+    Aspire = 18,
+    Take = 19,
 }
 
 internal enum CrewPhase
@@ -84,15 +118,4 @@ internal enum CrewPhase
 internal static class ReadoutSource
 {
     public const string Slot = "FlyBrainTrauma.Readout";
-
-    public static float[] Legacy(float[] values, bool details = false)
-    {
-        int count = details ? (int)Readout.RegionalActive : (int)Readout.Task;
-        if (values.Length <= count)
-        {
-            return values;
-        }
-
-        return values[(int)Readout.Bot] == 0f ? [] : values[..count];
-    }
 }

@@ -1,9 +1,10 @@
 #include "brain.hpp"
 #include "real_engine.hpp"
 
+#include <ccmath/math/compare/isnan.hpp>
+
 #include <algorithm>
 #include <chrono>
-#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -49,7 +50,7 @@ TEST_F(RealEngine, KenyonActivityMatchesNetworkAndEndsOnReset)
     EXPECT_EQ(fbt_activity_read(capture, counts.data(), 12, &step, &steps, &missed), FBT_BAD_ARGUMENT);
     EXPECT_EQ(fbt_activity_read(capture, nullptr, channels, &step, &steps, &missed), FBT_BAD_ARGUMENT);
 
-    constexpr fbt_frame_header header{1, 1, 34};
+    constexpr fbt_frame_header header{1, 1, 36};
     fbt_observation *observations = nullptr;
     std::uint32_t capacity        = 0;
     ASSERT_EQ(fbt_frame_begin(m_engine, &header, &observations, &capacity), FBT_OK);
@@ -58,7 +59,7 @@ TEST_F(RealEngine, KenyonActivityMatchesNetworkAndEndsOnReset)
     ASSERT_EQ(fbt_frame_experiences(m_engine, &experience), FBT_OK);
     experience[0] = {5, 6, 3, 0, 0};
     ASSERT_EQ(fbt_frame_submit(m_engine, 1), FBT_OK);
-    reference.advance({}, 34, {0.0, 0.0, false, {{5, 6}, 3, 0, true}});
+    reference.advance({}, 36, {0.0, 0.0, false, {{5, 6}, 3, 0, true}});
 
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     fbt_status status   = FBT_CAPACITY;
@@ -68,8 +69,8 @@ TEST_F(RealEngine, KenyonActivityMatchesNetworkAndEndsOnReset)
     }
 
     ASSERT_EQ(status, FBT_OK);
-    EXPECT_EQ(step, 34u);
-    EXPECT_EQ(steps, 34u);
+    EXPECT_EQ(step, 36u);
+    EXPECT_EQ(steps, 36u);
     EXPECT_EQ(missed, 0u);
 
     std::uint32_t total = 0;
@@ -157,7 +158,7 @@ TEST(Correlation, ReportsSilentCellsAsUndefined)
 
     for (auto i: {2u, 5u, 6u, 7u, 8u})
     {
-        EXPECT_TRUE(std::isnan(matrix[i]));
+        EXPECT_TRUE(ccm::isnan(matrix[i]));
     }
 }
 
@@ -167,7 +168,7 @@ TEST(Correlation, RejectsInvalidWindowsAndUnrecognizedDevices)
     std::vector<float> matrix(4);
     std::uint32_t used = 0;
     EXPECT_EQ(fbt_correlate(0, samples.data(), 2, 2, matrix.data(), &used), FBT_BAD_ARGUMENT);
-    EXPECT_EQ(fbt_correlate(5, samples.data(), 2, 2, matrix.data(), &used), FBT_BAD_ARGUMENT);
+    EXPECT_EQ(fbt_correlate(FBT_BACKEND_CUDA + 1, samples.data(), 2, 2, matrix.data(), &used), FBT_BAD_ARGUMENT);
     EXPECT_EQ(fbt_correlate(1, samples.data(), 1025, 2, matrix.data(), &used), FBT_BAD_ARGUMENT);
     EXPECT_EQ(fbt_correlate(1, samples.data(), 1, 4097, matrix.data(), &used), FBT_BAD_ARGUMENT);
     EXPECT_EQ(fbt_correlate(1, samples.data(), 1, 1, matrix.data(), &used), FBT_BAD_ARGUMENT);

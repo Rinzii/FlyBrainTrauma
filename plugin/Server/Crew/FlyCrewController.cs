@@ -12,6 +12,7 @@ namespace FlyBrainTrauma;
 internal sealed class FlyCrewController : HumanAIController
 {
     private const float SmallestStep = 0.1f;
+    private const float GrudgeSeconds = 5f;
 
     private sealed class StatusIcon(Character bot, AIObjectiveManager manager) : AIObjective(bot, manager, 1f)
     {
@@ -32,11 +33,14 @@ internal sealed class FlyCrewController : HumanAIController
     private readonly IDictionary safety;
     private readonly HashSet<AIObjectiveGetItem> filtered = new();
     private AIObjective? objective;
+    private bool fireman;
     private CrewGoal? current;
     private bool interacting;
     private float sightTimer;
     private float retryTimer;
     private float visitTime;
+    private Character? assailant;
+    private float grudge;
 
     private FlyCrewController(AICharacter bot, Func<float> walk, CrewIndex index) : base(bot)
     {
@@ -51,20 +55,54 @@ internal sealed class FlyCrewController : HumanAIController
     public bool Failed { get; private set; }
     public bool Finished { get; private set; }
     public string? Failure { get; private set; }
+    public string? Setback { get; private set; }
     public bool Navigating => !interacting && objective != null && !Failed && !Finished;
     public bool Acting => interacting && !Failed && !Finished;
+    public bool Dousing => Acting && current is { Task: CrewTask.Fire } && CrewAction.CanDouse(Character);
     public bool RunningErrand => Acting && objective?.CurrentSubObjective is AIObjectiveGetItem or AIObjectiveContainItem or AIObjectiveGoTo;
     public Item? ServicedReactor => Acting && current is { ReactorWork: true, Target: Item station } &&
         objective is AIObjectiveOperateItem operation && operation.GetActiveObjective() != operation ? station : null;
 
-    public string? Activity => current is { Idle: true } goal && Acting ? goal.Task.ToString() :
+    public Character? Attacker => grudge > 0f ? assailant : null;
+    public Hull? Refuge => current is { Task: CrewTask.Retreat, Target: Hull room } ? room : null;
+    public bool Crew => OnBoard && Character.IsOnPlayerTeam;
+
+    public bool Away(CrewGoal goal) => goal.Task == CrewTask.Combat
+        ? Acting && objective?.CurrentSubObjective is AIObjectiveGetItem or AIObjectiveContainItem : RunningErrand;
+
+    public float Show => interacting && !Failed && objective is Leisure act ? act.Show : 0f;
+    public bool Asleep => interacting && !Failed && objective is Leisure { Asleep: true };
+    public Savor? Savor => interacting && !Failed && objective is Leisure { Savor: var savor } && !RunningErrand && savor != default ? savor : null;
+
+    public bool Carrying(AIObjective duty) => Acting && objective == duty;
+
+    public AIObjective? Issued(Order order)
+    {
+        foreach (Order issued in ObjectiveManager.CurrentOrders)
+        {
+            if (CrewGoal.SameOrder(issued, order))
+            {
+                return issued.Objective;
+            }
+        }
+
+        return null;
+    }
+
+    public string? Activity => current is { Visit: true } goal && Acting ? goal.Task.ToString() :
         objective?.GetActiveObjective() is { } active ? (active == objective ? activity.Value : active.Identifier.Value) : null;
 
     public bool Regional { get; private init; }
     public bool OnBoard => !Regional && Character.CurrentHull != null;
 
+    public bool Ashore => Crew && Scene.Port is { } port && Character.CurrentHull.Submarine == port;
+
+    public bool Reaches(Submarine place) => place == Character.Submarine ||
+        Crew && Scene.Port is { } port && (place == Submarine.MainSub || place == port && (Ashore || Scene.Leisure)) &&
+        (Ashore || Character.Submarine == Submarine.MainSub);
+
     private bool Interior(PathNode node) => !OnBoard ||
-        node.Waypoint.CurrentHull is { } room && room.Submarine == Character.CurrentHull.Submarine &&
+        node.Waypoint.CurrentHull is { } room && Reaches(room.Submarine) &&
         node.Waypoint.ConnectedGap is not { IsRoomToRoom: false, ConnectedDoor: not null };
 
     private void KeepAboard()
@@ -104,7 +142,7 @@ internal sealed class FlyCrewController : HumanAIController
     }
 
     public bool InReach(CrewGoal goal) =>
-        (!goal.Idle && Acting && goal.Matches(current)) || CrewAction.InReach(Character, goal);
+        (!goal.Visit && Acting && goal.Matches(current)) || CrewAction.InReach(Character, goal);
 
     public bool ClaimedByCrewmate(CrewGoal goal) => Scene.Occupied(goal);
 
@@ -127,8 +165,10 @@ internal sealed class FlyCrewController : HumanAIController
         Stop();
         current = next;
         interacting = interact;
+        PassBottle(next.Task);
+        Prop.FreeHands(Character, next.Thing as Item, keepBig: Ashore && !next.Urgent);
 
-        if (interact && next.Idle)
+        if (interact && next.Visit)
         {
             visitTime = next.Task == CrewTask.Socialize ? 4f : 1.5f;
             return;
@@ -162,6 +202,27 @@ internal sealed class FlyCrewController : HumanAIController
         objective.OnSelected();
     }
 
+    private void PassBottle(CrewTask task)
+    {
+        if (task is CrewTask.Retreat or CrewTask.Safety or CrewTask.Oxygen or CrewTask.DivingGear or CrewTask.Combat or CrewTask.Respond)
+        {
+            return;
+        }
+
+        bool done = fireman && task != CrewTask.Fire;
+        fireman = task == CrewTask.Fire;
+        if (!done || Character.Inventory?.FindItemByTag(Tags.FireExtinguisher) is not { } bottle)
+        {
+            return;
+        }
+
+        Scene.Leftovers.Add(bottle);
+        if (Scene.Burning.Count > 0)
+        {
+            bottle.Drop(Character);
+        }
+    }
+
     public void ClearHistory()
     {
         Scene = new CrewScene((AICharacter)Character, index);
@@ -190,11 +251,17 @@ internal sealed class FlyCrewController : HumanAIController
             CrewTask.Leak => "fixleaks",
             CrewTask.Repair when current.Value.Target is Item item && CrewSenses.Requires(item, "mechanical") => "repairmechanical",
             CrewTask.Repair when current.Value.Target is Item item && CrewSenses.Requires(item, "electrical") => "repairelectrical",
-            CrewTask.Repair => "repairsystems",
+            CrewTask.Repair or CrewTask.Prune => "repairsystems",
             CrewTask.Rescue => "rescue",
             CrewTask.Combat => "combat",
-            CrewTask.Safety => "find safety",
+            CrewTask.Safety or CrewTask.Retreat => "find safety",
+            CrewTask.Defend => "operateweapons",
+            CrewTask.Drain => "pumpwater",
+            CrewTask.Reload => "loaditems",
+            CrewTask.Tidy => "cleanupitems",
             CrewTask.Oxygen or CrewTask.DivingGear => "find diving gear",
+            CrewTask.Operate when current.Value.Sailing => "steer",
+            CrewTask.Operate when current.Value.Target is Item item && item.GetComponent<PowerContainer>() != null => "setchargepct",
             CrewTask.Operate or CrewTask.Shutdown => "operatereactor",
             CrewTask.Fetch => "getitem",
             _ => "idle"
@@ -229,14 +296,23 @@ internal sealed class FlyCrewController : HumanAIController
         Announce(Character);
     }
 
+    public bool OffCourse => objective is Helm { Lost: true };
+
     public static void Announce(Character character)
     {
-        if (GameMain.Server?.EntityEventManager is { } events && character.AIController is HumanAIController human &&
-            !character.Removed && !character.IsPlayer && !character.IsDead && GameMain.GameSession is { IsRunning: true, RoundEnding: false })
+        if (character.AIController is HumanAIController human && !character.Removed && !character.IsPlayer && !character.IsDead &&
+            GameMain.GameSession is { IsRunning: true, RoundEnding: false })
         {
-            var type = human.ObjectiveManager.GetCurrentOrderInfo() == null
-                ? AIObjectiveManager.ObjectiveType.Objective : AIObjectiveManager.ObjectiveType.Order;
-            events.CreateEvent(character, new Character.ObjectiveManagerStateEventData(type));
+            GameLink.Announce(human);
+        }
+    }
+
+    public void Settle()
+    {
+        if (Acting && current is { } duty && !Away(duty) && CrewSenses.Settled((AICharacter)Character, this, duty))
+        {
+            Steering = Vector2.Zero;
+            Finished = true;
         }
     }
 
@@ -254,6 +330,7 @@ internal sealed class FlyCrewController : HumanAIController
         }
 
         bool hadGoal = current.HasValue;
+        bool reloading = current is { Task: CrewTask.Reload };
         if (!keepGoal)
         {
             current = null;
@@ -264,6 +341,7 @@ internal sealed class FlyCrewController : HumanAIController
         Failed = false;
         Finished = false;
         Failure = null;
+        Setback = null;
 
         AIObjective? previous = objective;
         objective = null;
@@ -276,6 +354,19 @@ internal sealed class FlyCrewController : HumanAIController
         }
 
         previous?.OnDeselected();
+        if (previous is AIObjectiveCleanupItem tidying)
+        {
+            tidying.DropTarget();
+        }
+        else if (reloading && previous is AIObjectiveContainItem { ItemToContain: { Removed: false } shell } && Character.HasEquippedItem(shell))
+        {
+            shell.Drop(Character);
+        }
+        else if (hadGoal && CrewSenses.Frail((AICharacter)Character) && CrewSenses.Scorching(Character) == null &&
+            Character.Inventory?.FindItemByTag(Tags.FireExtinguisher) is { } bottle && Character.HasEquippedItem(bottle))
+        {
+            bottle.Drop(Character);
+        }
 
         if (hadGoal && Character.SelectedItem is { Removed: false } item)
         {
@@ -331,8 +422,9 @@ internal sealed class FlyCrewController : HumanAIController
         AnimController body = Character.AnimController;
         Character.ClearInputs();
         body.IgnorePlatforms = false;
+        grudge = MathF.Max(0f, grudge - deltaTime);
 
-        if (current is { CanResume: false } pursuit &&
+        if (current is { CanResume: false } pursuit && !Away(pursuit) &&
             !CrewSenses.Perceived((AICharacter)Character, pursuit))
         {
             Stop();
@@ -345,7 +437,7 @@ internal sealed class FlyCrewController : HumanAIController
             return;
         }
 
-        if (Acting && current is { Idle: true } visit)
+        if (Acting && current is { Visit: true } visit)
         {
             Steering = Vector2.Zero;
             FaceTarget(visit.Target);
@@ -395,7 +487,8 @@ internal sealed class FlyCrewController : HumanAIController
             target = owner;
         }
 
-        return AIObjectiveGoTo.GetTargetHull(target) is { } room && room.Submarine == Character.CurrentHull.Submarine;
+        return AIObjectiveGoTo.GetTargetHull(target) is { } room && (room.Submarine == Character.CurrentHull.Submarine ||
+            Reaches(room.Submarine) && (target is not Item || room.Submarine == Submarine.MainSub));
     }
 
     private bool InteriorWork(AIObjective active)
@@ -449,7 +542,10 @@ internal sealed class FlyCrewController : HumanAIController
             sightTimer = 0.5f;
             safety.Clear();
             SetVisible(this, Character.CurrentHull is { } room ? new[] { room } : Array.Empty<Hull>());
-            UnsafeHulls.RemoveWhere(hull => hull.Removed || hull == Character.CurrentHull);
+            if (current is { Task: CrewTask.Errand })
+            {
+                active.SortSubObjectives();
+            }
         }
 
         retryTimer -= deltaTime;
@@ -458,6 +554,13 @@ internal sealed class FlyCrewController : HumanAIController
             retryTimer = 30f;
             UnreachableHulls.Clear();
             IgnoredItems.Clear();
+        }
+
+        UnsafeHulls.Clear();
+        if (current is { Spare: true } && Character.CurrentHull is { } here && !Scene.Avoids(here))
+        {
+            UnsafeHulls.UnionWith(Scene.Shunned);
+            UnsafeHulls.UnionWith(Scene.Warned.Keys);
         }
 
         SetCurrent(ObjectiveManager, active);
@@ -478,15 +581,11 @@ internal sealed class FlyCrewController : HumanAIController
 
         if (active.CanBeCompleted && active.IsAllowed)
         {
-            if (active is AIObjectiveOperateItem operation && current is { ReactorWork: true })
-            {
-                CrewAction.Refuel(Character, ObjectiveManager, operation);
-            }
-
             active.TryComplete(deltaTime);
         }
 
         Failed = !active.CanBeCompleted || !active.IsAllowed;
+        Setback = Failed && active is IStaged staged ? $"in {staged.Stage}" : null;
         if (Failed || active.IsCompleted)
         {
             Steering = Vector2.Zero;
@@ -502,7 +601,10 @@ internal sealed class FlyCrewController : HumanAIController
             return;
         }
 
-        bool run = Character.CanRun && (active is AIObjectiveGoTo goTo ? goTo.ShouldRun(active.ForceRun) : active.ForceRun && !active.ForceWalk);
+        AIObjective moving = current is { Task: CrewTask.Combat } ? active.GetActiveObjective() : active;
+        bool hurry = moving.ForceRun || current is { Task: CrewTask.Combat or CrewTask.Retreat };
+        bool fleeing = current is { Task: CrewTask.Retreat } && CrewSenses.Scorching(Character) != null;
+        bool run = Character.CanRun && (fleeing || (moving is AIObjectiveGoTo goTo ? goTo.ShouldRun(hurry) : hurry && !moving.ForceWalk));
         float speed = body.GetCurrentSpeed(run);
         PathSteering.Update(speed);
 
@@ -555,6 +657,11 @@ internal sealed class FlyCrewController : HumanAIController
 
     public override void OnAttacked(Character attacker, AttackResult attackResult)
     {
+        if (attacker != null && attacker != Character && attackResult.Damage > 0f)
+        {
+            assailant = attacker;
+            grudge = GrudgeSeconds;
+        }
     }
 
     public override void OnHealed(Character healer, float healAmount)

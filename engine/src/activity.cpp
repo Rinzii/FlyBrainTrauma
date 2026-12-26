@@ -1,8 +1,12 @@
 #include "activity.hpp"
+#include "amx_product.hpp"
 #include "plasticity.hpp"
 
+#include <ccmath/ext/clamp.hpp>
+#include <ccmath/math/compare/isfinite.hpp>
+#include <ccmath/math/power/sqrt.hpp>
+
 #include <algorithm>
-#include <cmath>
 #include <limits>
 #include <numeric>
 #include <span>
@@ -101,7 +105,7 @@ namespace fbt::activity
 
     fbt_status correlate(std::uint32_t backend, const float *readings, std::uint32_t channels, std::uint32_t samples, float *matrix, std::uint32_t &used)
     {
-        if (backend < FBT_BACKEND_SCALAR || backend > FBT_BACKEND_METAL || channels == 0 || channels > 1024 || samples < 2 || samples > 4096)
+        if (backend < FBT_BACKEND_SCALAR || backend > FBT_BACKEND_CUDA || channels == 0 || channels > 1024 || samples < 2 || samples > 4096)
         {
             return FBT_BAD_ARGUMENT;
         }
@@ -112,7 +116,7 @@ namespace fbt::activity
         {
             const std::span channel(readings + i * samples, samples);
             const auto mean = std::accumulate(channel.begin(), channel.end(), 0.0) / samples;
-            if (!std::isfinite(mean))
+            if (!ccm::isfinite(mean))
             {
                 return FBT_BAD_ARGUMENT;
             }
@@ -130,7 +134,7 @@ namespace fbt::activity
             }
 
             varying[i]       = true;
-            const auto scale = 1.0 / std::sqrt(length);
+            const auto scale = 1.0 / ccm::sqrt(length);
             for (std::uint32_t j = 0; j < samples; ++j)
             {
                 rows[i * samples + j] = static_cast<float>((channel[j] - mean) * scale);
@@ -149,7 +153,7 @@ namespace fbt::activity
             used = FBT_BACKEND_HIP;
         }
 #endif
-        if (used == FBT_BACKEND_SCALAR)
+        if (used == FBT_BACKEND_SCALAR && !amx_product(rows.data(), channels, samples, matrix))
         {
             product(rows.data(), channels, samples, matrix);
         }
@@ -159,7 +163,7 @@ namespace fbt::activity
             for (std::uint32_t j = 0; j < channels; ++j)
             {
                 auto &value = matrix[i * channels + j];
-                value       = varying[i] && varying[j] ? std::clamp(value, -1.0f, 1.0f) : std::numeric_limits<float>::quiet_NaN();
+                value       = varying[i] && varying[j] ? ccm::ext::clamp(value, -1.0f, 1.0f) : std::numeric_limits<float>::quiet_NaN();
             }
         }
 

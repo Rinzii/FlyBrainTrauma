@@ -43,14 +43,14 @@ class SourceTests(unittest.TestCase):
                      "game/Barotrauma.dll", "engine/src/.cache/scratch.cpp", "tools/install/bin/install.sh",
                      "plugin/Server/DedicatedServer.dll", "release/notes.txt", "assets/crew.save"):
             self.assertFalse(release.project_source(name), name)
-        for name in ("engine/src/sparse.metal", "tools/ci/build.py", "plugin/Client/FlyBrainTrauma.Client.csproj",
+        for name in ("engine/src/sparse.metal", "engine/vendor/azoth/core/platform/darwin/amx.hpp", "tools/ci/build.py", "plugin/Client/FlyBrainTrauma.Client.csproj",
                      "assets/malecns-v1.0.fbg.gz", "tools/bench/FrameRecorder.cs", "release/licenses/CCMath.txt"):
             self.assertTrue(release.project_source(name), name)
 
     def test_source_readme_and_licenses(self):
         self.assertTrue(release.project_source("README.md"))
         self.assertTrue(release.project_source("release/NOTICE"))
-        self.assertTrue(release.project_source("assets/dependencies/ccmath.tar.gz"))
+        self.assertTrue(release.project_source("assets/dependencies/googletest.tar.gz"))
 
         for name in ("assets/dependencies/.git/config", "assets/dependencies/other.tar.gz", "assets/dependencies/README.md"):
             self.assertFalse(release.project_source(name), name)

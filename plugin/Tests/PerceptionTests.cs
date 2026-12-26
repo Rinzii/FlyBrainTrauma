@@ -46,6 +46,16 @@ public sealed class PerceptionTests
     }
 
     [Fact]
+    public void ClearEarsHearAndMuffledEarsStruggle()
+    {
+        Assert.Equal(0f, Perception.Muffling(1f));
+        Assert.True(Perception.Radio(true, true, 0.1f, Perception.Muffling(1f), 0f) > 0f);
+        Assert.True(Perception.Radio(true, true, 0.03f, Perception.Muffling(0.2f), 0f) > 0f);
+        Assert.Equal(0f, Perception.Radio(true, true, 0.1f, Perception.Muffling(0.2f), 0f));
+        Assert.Equal(0f, Perception.Radio(true, true, 0f, Perception.Muffling(0f), 0f));
+    }
+
+    [Fact]
     public void RadioRequiresBothEndsAndAnIntelligibleTransmission()
     {
         Assert.True(Perception.Radio(true, true, 0.1f, 0, 0) > 0);

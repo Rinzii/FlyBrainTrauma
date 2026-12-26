@@ -1,6 +1,7 @@
 #pragma once
 
 #include "graph.hpp"
+#include "neuron.hpp"
 
 #include <array>
 #include <cstdint>
@@ -18,12 +19,6 @@ namespace fbt
         std::uint32_t reward     = 0;
         std::uint32_t punishment = 0;
         bool learn               = true;
-    };
-
-    struct Pulse
-    {
-        std::uint32_t neuron;
-        std::uint32_t repeats;
     };
 
     struct Kenyon
@@ -85,11 +80,17 @@ namespace fbt
         const MemoryReading &reading() const { return m_reading; }
         const MushroomBody *circuit() const { return m_circuit.get(); }
         const std::vector<Trace> &traces() const { return m_traces; }
-        const std::vector<std::array<float, 2>> &gains() const { return m_gains; }
+        std::int32_t gain_units(std::size_t cell, std::size_t channel) const
+        {
+            return static_cast<std::int32_t>(m_gains[cell][channel] * whole_synapse + 0.5f);
+        }
         bool engaged() const { return m_engaged; }
 
     private:
         friend class Checkpoint;
+        std::array<std::uint32_t, MushroomBody::pattern> assembly(std::size_t side, std::uint32_t cue) const;
+        float learned(std::size_t side) const;
+
         std::shared_ptr<const MushroomBody> m_circuit;
         std::vector<Trace> m_traces;
         std::vector<std::array<float, 2>> m_gains;

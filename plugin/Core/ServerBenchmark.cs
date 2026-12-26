@@ -9,7 +9,11 @@ namespace FlyBrainTrauma;
 
 internal sealed record BenchmarkTiming(int Population, Placement Plan, double MeanMs, double P95Ms, double OverlapMs, int Frames)
 {
-    internal double Score => MeanMs + Math.Max(0, P95Ms - 1000d / 60);
+    private const double FrameMs = 1000d / 60;
+
+    internal double Score => MeanMs + Math.Max(0, P95Ms - FrameMs);
+    internal bool KeepsUp => P95Ms <= FrameMs * (100 - Plan.Reserve) / 100;
+    internal long CpuBrains => Math.Max(0, Population - Plan.GpuLimit);
 }
 
 internal sealed record Calibration(string Fingerprint, BenchmarkTiming[] Trials, string? Warning = null)
@@ -18,7 +22,7 @@ internal sealed record Calibration(string Fingerprint, BenchmarkTiming[] Trials,
     {
         int size = Trials.MinBy(t => Math.Abs(t.Population - population))!.Population;
 
-        return Trials.Where(t => t.Population == size).MinBy(t => t.Score)!;
+        return Trials.Where(t => t.Population == size).MinBy(t => (t.KeepsUp ? t.CpuBrains : long.MaxValue, t.Score))!;
     }
 
     internal string Report(BenchmarkTiming winner)
@@ -27,9 +31,8 @@ internal sealed record Calibration(string Fingerprint, BenchmarkTiming[] Trials,
             return $"{winner.Plan.Label(winner.Population)}. {winner.Population} test brains, {winner.MeanMs:F2} ms/update, p95 {winner.P95Ms:F2} ms. {Warning}";
 
         var prior = Trials.First(t => t.Population == winner.Population);
-        double gain = (prior.MeanMs / winner.MeanMs - 1) * 100;
 
-        return $"{winner.Plan.Label(winner.Population)}. {winner.Population} test brains, {prior.MeanMs:F2} to {winner.MeanMs:F2} ms/update, p95 {winner.P95Ms:F2} ms, throughput {gain:+0.0;-0.0;0}%, overlap {winner.OverlapMs:F2} ms.";
+        return $"{winner.Plan.Label(winner.Population)}. {winner.Population} test brains, {winner.Population - winner.CpuBrains} off the CPU, {prior.MeanMs:F2} to {winner.MeanMs:F2} ms/update, p95 {winner.P95Ms:F2} ms, overlap {winner.OverlapMs:F2} ms.";
     }
 }
 

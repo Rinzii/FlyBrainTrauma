@@ -19,15 +19,15 @@ public sealed class AbiCheckTests
     {
         AbiReport report = AbiCheck.Run();
         Assert.True(report.Passed, report.Message);
-        Assert.Contains("ABI 2", report.Message);
+        Assert.Contains("ABI 1", report.Message);
     }
 
     [Fact]
     public void RefusesAnotherAbiVersion()
     {
-        AbiReport report = AbiCheck.Run(static () => 1, LayoutOf, static () => 7);
+        AbiReport report = AbiCheck.Run(static () => 2, LayoutOf, static () => 7);
         Assert.False(report.Passed);
-        Assert.Contains("ABI 1", report.Message);
+        Assert.Contains("ABI 2", report.Message);
     }
 
     [Fact]

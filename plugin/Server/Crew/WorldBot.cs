@@ -7,10 +7,10 @@ internal static class WorldBot
 {
     public static bool Available(AICharacter bot)
     {
-        if (bot.Removed || bot.IsDead || !bot.Enabled || !bot.IsHuman || !bot.IsBot || bot.ClientDisconnected ||
+        if (bot.Removed || bot.IsDead || !bot.Enabled || !bot.IsHuman || !bot.IsBot || GameLink.Disconnected(bot) ||
             bot.Info is not { IsOnReserveBench: false, PermanentlyDead: false } || bot.IsIncapacitated ||
             bot.TeamID is not (CharacterTeamType.Team1 or CharacterTeamType.FriendlyNPC) ||
-            bot.TeamID != bot.OriginalTeamID || HasPlayer(bot) ||
+            bot.TeamID != bot.OriginalTeamID || GameLink.Played(bot) ||
             bot.AIController is not HumanAIController controller ||
             (controller.GetType() != typeof(HumanAIController) && controller is not FlyCrewController))
         {
@@ -66,24 +66,6 @@ internal static class WorldBot
         }
 
         return true;
-    }
-
-    private static bool HasPlayer(AICharacter bot)
-    {
-        if (GameMain.Server is not { } server)
-        {
-            return false;
-        }
-
-        foreach (var client in server.ConnectedClients)
-        {
-            if (client.CharacterInfo == bot.Info || client.Character == bot)
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     private static bool ProtectedRole(HumanPrefab? prefab)

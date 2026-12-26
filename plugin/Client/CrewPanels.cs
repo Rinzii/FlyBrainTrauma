@@ -16,9 +16,9 @@ internal static partial class BrainPanel
 
     public static void Draw(SpriteBatch batch, CrewViews crew, HudMode mode)
     {
-        if (crew.Count == 0 || crew.Count == 1 && !crew[0].HasActivity)
+        if (crew.Count == 0)
         {
-            Draw(batch, crew[0], mode == HudMode.Compact);
+            GUI.DrawString(batch, new Vector2(20f, GameMain.GraphicsHeight * 0.2f), crew[0].Standby(), Quiet, Background, 6, GUIStyle.SmallFont);
             return;
         }
 

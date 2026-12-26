@@ -9,7 +9,7 @@ namespace FlyBrainTrauma;
 
 internal sealed class JobTest
 {
-    public const string Help = "fbt debug hud, jobs [name|all], measure [name|all], jobtest [name|all] (slightly damage up to two nearby devices), undo";
+    public const string Help = "fbt debug hud, <jobs|offers|brain|senses|body|mood|history> [name|all], brain reset <name|all>, measure [name|all], jobtest [name|all] (slightly damage up to two nearby devices), undo";
 
     private readonly record struct Fault(Item Device, float Before, float Applied, float Maximum);
 

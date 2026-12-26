@@ -2,123 +2,73 @@
 
 namespace fbt::gpu
 {
-    template<uint32_t Threads>
     struct WaveGroup
     {
-        static constexpr uint32_t width = Threads;
         uint32_t lane;
+        uint32_t width;
 
-        __attribute__((device, always_inline)) void sync() const
+        FBT_DEVICE uint32_t pad(uint32_t count) const { return (count + 31) / 32 * 32; }
+        FBT_DEVICE bool any(bool value) const { return __builtin_amdgcn_ballot_w32(value) != 0; }
+
+        FBT_DEVICE void sync() const
         {
             __builtin_amdgcn_fence(__ATOMIC_RELEASE, "workgroup");
             __builtin_amdgcn_s_barrier();
             __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "workgroup");
         }
 
-        __attribute__((device, always_inline)) void sync_tile() const { sync(); }
+        FBT_DEVICE void add(int32_t &slot, int32_t amount) const { __atomic_fetch_add(&slot, amount, __ATOMIC_RELAXED); }
 
-        __attribute__((device, always_inline)) Prefix combine(uint32_t *sums, uint32_t before, uint32_t total) const
+        FBT_DEVICE uint32_t merge(uint32_t &word, uint32_t bits) const
         {
-            const auto wave = lane >> 5;
-            sync();
-            if ((lane & 31u) == 31)
-            {
-                sums[wave] = total;
-            }
+            const auto before = __atomic_load_n(&word, __ATOMIC_RELAXED);
 
-            sync();
-            uint32_t all = 0;
-            for (uint32_t i = 0; i < width / 32; ++i)
-            {
-                const auto part = sums[i];
-                before += i < wave ? part : 0;
-                all += part;
-            }
-
-            return {before, all};
+            return (before & bits) == bits ? before : __atomic_fetch_or(&word, bits, __ATOMIC_RELAXED);
         }
 
-        __attribute__((device, always_inline)) Prefix flags(uint32_t *sums, bool a, bool b) const
-        {
-            const auto m = __builtin_amdgcn_ballot_w32(a);
-            const auto n = __builtin_amdgcn_ballot_w32(b);
-            const auto lower = (1u << (lane & 31u)) - 1u;
-            const auto before = __builtin_popcount(m & lower) + (__builtin_popcount(n & lower) << 16);
-            const auto total = __builtin_popcount(m) + (__builtin_popcount(n) << 16);
-
-            return combine(sums, static_cast<uint32_t>(before), static_cast<uint32_t>(total));
-        }
-
-        __attribute__((device, always_inline)) Prefix scan(uint32_t *sums, uint32_t value) const
+        FBT_DEVICE uint32_t reserve(uint32_t &length, uint32_t count) const
         {
             const auto index = lane & 31u;
-            auto sum = value;
+            auto sum         = count;
             for (uint32_t distance = 1; distance < 32; distance *= 2)
             {
                 const auto other = __builtin_amdgcn_ds_bpermute(static_cast<int>(((index - distance) & 31u) * 4), static_cast<int>(sum));
                 sum += index >= distance ? static_cast<uint32_t>(other) : 0;
             }
 
-            return combine(sums, sum - value, sum);
+            const auto total = __builtin_amdgcn_readlane(sum, 31);
+            uint32_t place   = 0;
+            if (total != 0 && index == 0)
+            {
+                place = __atomic_fetch_add(&length, total, __ATOMIC_RELAXED);
+            }
+
+            return __builtin_amdgcn_readfirstlane(place) + sum - count;
         }
     };
 
-    template<uint32_t Width, Pass pass>
-    __attribute__((device, always_inline)) void batch(const Circuit *graph, const uint8_t *input, uint8_t *output)
+    FBT_DEVICE inline Kernel<WaveGroup> kernel_for(const Circuit *graph, const uint8_t *input, uint8_t *output, uint32_t width, uint32_t grid)
     {
-        __attribute__((shared)) Scratch<Width> tile;
-        const uint32_t index = __builtin_amdgcn_workgroup_id_x();
-        const uint32_t lane = __builtin_amdgcn_workitem_id_x();
-        const auto *job = reinterpret_cast<const Job *>(input + graph->input_stride * index);
-        const auto *gains = reinterpret_cast<const float *>(job + 1);
-        const auto *drives = reinterpret_cast<const Drive *>(gains + graph->gains);
-        auto *counters = reinterpret_cast<Counters *>(output + graph->output_stride * index);
-        Kernel<WaveGroup<Width>> kernel{{lane}, tile, *graph, state(job->storage, graph->neurons), job->plastic ? gains : nullptr, pass == Pass::Step ? *counters : job->before};
-        auto *readings = reinterpret_cast<uint32_t *>(counters + 1);
-        if constexpr (pass == Pass::Start)
-        {
-            kernel.start(*job, drives);
-        }
-        else if constexpr (pass == Pass::Step)
-        {
-            kernel.step(*job, drives, readings);
-        }
-        else
-        {
-            kernel.run(*job, drives, readings);
-        }
+        const auto brain = __builtin_amdgcn_workgroup_id_y();
+        const auto lane  = width * __builtin_amdgcn_workgroup_id_x() + __builtin_amdgcn_workitem_id_x();
+        const auto *job  = reinterpret_cast<const Job *>(input + brain * graph->input_stride);
+        auto *count      = reinterpret_cast<Counters *>(output + brain * graph->output_stride);
 
-        if (lane == 0)
-        {
-            *counters = kernel.count;
-        }
+        return {{lane, grid}, *graph, *job, *count};
     }
 }
 
-#define FBT_PASS(N, NAME, STAGE) \
-extern "C" __attribute__((global, amdgpu_flat_work_group_size(N, N))) void fbt_##NAME##_##N(const fbt::gpu::Circuit *graph, const uint8_t *input, uint8_t *output) \
-{ \
-    fbt::gpu::batch<N, fbt::gpu::Pass::STAGE>(graph, input, output); \
-}
+#define FBT_KERNEL(N, NAME) \
+    extern "C" __attribute__((global, amdgpu_flat_work_group_size(N, N))) void fbt_##NAME##_##N( \
+        const fbt::gpu::Circuit *graph, const uint8_t *input, uint8_t *output, uint32_t window)
 
-#define FBT_BATCH(N) \
-    FBT_PASS(N, sparse, Sparse) \
-    FBT_PASS(N, start, Start) \
-    FBT_PASS(N, step, Step)
+#define FBT_WIDTH(N) \
+    FBT_KERNEL(N, open) { fbt::gpu::kernel_for(graph, input, output, N, N).open(); } \
+    FBT_KERNEL(N, advance) { fbt::gpu::kernel_for(graph, input, output, N, fbt::gpu::lanes).advance(window); } \
+    FBT_KERNEL(N, deliver) { fbt::gpu::kernel_for(graph, input, output, N, fbt::gpu::lanes).deliver(window); } \
+    FBT_KERNEL(N, settle) { fbt::gpu::kernel_for(graph, input, output, N, fbt::gpu::lanes).settle(); }
 
-FBT_BATCH(128)
-FBT_BATCH(256)
-FBT_BATCH(512)
-FBT_BATCH(1024)
-
-extern "C" __attribute__((global, amdgpu_flat_work_group_size(256, 256))) void fbt_integrate(
-    const fbt::gpu::Circuit *graph, const uint8_t *input, const uint8_t *output, uint32_t stride)
-{
-    using namespace fbt::gpu;
-    const auto index = __builtin_amdgcn_workgroup_id_y();
-    const auto thread_id = 256 * __builtin_amdgcn_workgroup_id_x() + __builtin_amdgcn_workitem_id_x();
-    const auto *job = reinterpret_cast<const Job *>(input + graph->input_stride * index);
-    const auto *counters = reinterpret_cast<const Counters *>(output + graph->output_stride * index);
-    const auto in = static_cast<uint32_t>((job->step + counters->offset) % ring);
-    Integration{*graph, state(job->storage, graph->neurons)}.sweep(thread_id, stride, counters->active, in);
-}
+FBT_WIDTH(128)
+FBT_WIDTH(256)
+FBT_WIDTH(512)
+FBT_WIDTH(1024)
