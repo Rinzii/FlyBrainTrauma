@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       windows:
-        description: Windows x64 (CPU and HIP)
+        description: Windows x64 (CPU, HIP and CUDA)
         type: boolean
         default: true
       macos:
@@ -13,7 +13,7 @@ on:
         type: boolean
         default: true
       linux:
-        description: Linux x64 (CPU and HIP)
+        description: Linux x64 (CPU, HIP and CUDA)
         type: boolean
         default: false
       immutable_release:
@@ -145,6 +145,7 @@ jobs:
       - name: Build both plugins and package each target
         env:
           GAME_DIR: ${{ steps.resume.outputs.game || steps.game.outputs.game }}
+          FBT_CUDA_COMPILER: ${{ runner.os == 'Windows' && 'C:\Program Files\LLVM\bin\clang++.exe' || 'clang++' }}
         run: |
           python -IB tools/ci/workflow.py stamp
           for target in $TARGETS; do
