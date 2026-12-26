@@ -28,8 +28,16 @@ public sealed class DeviceReadingTests
     [Fact]
     public void TheEngineCanOpenEveryBackendItLists()
     {
-        Assert.True(Backends.Offers(Backends.Supported, (int)DeviceReading.Cpu));
-        Assert.Equal(OperatingSystem.IsMacOS(), Backends.Offers(Backends.Supported, (int)DeviceReading.Metal));
+        string graph = Environment.GetEnvironmentVariable("FBT_GRAPH") ?? throw new InvalidOperationException("Set FBT_GRAPH to the converted graph.");
+        uint[] known = [DeviceReading.Cpu, DeviceReading.Hip, DeviceReading.Metal, DeviceReading.Cuda];
+        uint[] listed = known.Where(backend => Backends.Offers(Backends.Supported, (int)backend)).ToArray();
+        Assert.Contains(DeviceReading.Cpu, listed);
+        Assert.All(listed, backend =>
+        {
+            using var batch = BrainBatch.Load(graph, new ComputeOptions(backend, 0, 0));
+            Assert.Equal(backend, batch.Device.Backend);
+            Assert.Equal(0u, batch.Device.Fallback);
+        });
     }
 
     [Theory]
@@ -77,7 +85,7 @@ public sealed class DeviceReadingTests
     public void AutoFallbackNamesThePlatformBackend()
     {
         var cpu = new DeviceReading { Backend = 1, Requested = 3, Fallback = 3 };
-        Assert.Equal(OperatingSystem.IsMacOS() ? "no Metal 4 device" : "no gfx1030 device", cpu.Reason);
+        Assert.Equal(OperatingSystem.IsMacOS() ? "no Metal 4 device" : "no supported GPU", cpu.Reason);
         Assert.StartsWith("CPU (requested auto", cpu.ToString());
         cpu.Requested = 2;
         Assert.Equal("no gfx1030 device", cpu.Reason);

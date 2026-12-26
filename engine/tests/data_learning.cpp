@@ -10,6 +10,7 @@
 #include <array>
 #include <cstring>
 #include <iostream>
+#include <limits>
 
 namespace
 {
@@ -329,7 +330,7 @@ TEST(Conditioning, CheckpointRejectsBrokenCells)
     const auto ids  = bytes.size() - cells * (sizeof(Cell) + sizeof(std::uint32_t));
     const auto put  = [](std::vector<std::byte> &to, std::size_t offset, auto value) { std::memcpy(to.data() + offset, &value, sizeof(value)); };
     EXPECT_FALSE(refuses([](auto &) {}));
-    EXPECT_TRUE(refuses([&](auto &broken) { put(broken, last, NAN); }));
+    EXPECT_TRUE(refuses([&](auto &broken) { put(broken, last, std::numeric_limits<float>::quiet_NaN()); }));
     EXPECT_TRUE(refuses([&](auto &broken) { put(broken, last + offsetof(Cell, state), 0u); }));
     EXPECT_TRUE(refuses([&](auto &broken) { put(broken, last + offsetof(Cell, state), listed_bit | 7u); }));
     EXPECT_TRUE(refuses([&](auto &broken) { put(broken, last + offsetof(Cell, spikes), 1u); }));

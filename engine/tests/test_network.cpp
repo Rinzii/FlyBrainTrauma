@@ -6,6 +6,7 @@
 
 #include <ccmath/math/basic/max.hpp>
 #include <ccmath/math/basic/min.hpp>
+#include <ccmath/math/fmanip/nextafter.hpp>
 
 #include <gtest/gtest.h>
 
@@ -66,7 +67,7 @@ TEST(Neuron, NoSliceIsLongEnoughForACurrentToTurnSubnormal)
     ASSERT_FALSE(fbt::settle(cell, fbt::model::dynamics));
     EXPECT_EQ(cell.current, 0.0f);
 
-    cell.current = std::nextafter(fbt::model::dynamics.faint, 1.0f);
+    cell.current = ccm::nextafter(fbt::model::dynamics.faint, 1.0f);
     ASSERT_FALSE(fbt::settle(cell, fbt::model::dynamics));
     for (std::uint32_t step = 0; step < FBT_MAX_STEPS_PER_FRAME; step += fbt::window_steps)
     {
