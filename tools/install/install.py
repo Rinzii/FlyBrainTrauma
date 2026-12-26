@@ -435,10 +435,11 @@ def backend_info(build: dict) -> None:
         print("This package is CPU only. Auto selects the CPU.")
         return
 
-    if requested in ("hip", "cuda", "metal") and requested != build["backend"]:
+    included = ("hip", "cuda") if build["backend"] == "hip" else (build["backend"],)
+    if requested in ("hip", "cuda", "metal") and requested not in included:
         print(f"This package does not include {requested}. Set FBT_BACKEND=cpu or FBT_BACKEND=auto.")
-    device = "Metal 4" if build["backend"] == "metal" else "HIP"
-    print(f"Set FBT_BACKEND=auto to try {device} with CPU fallback, FBT_BACKEND={build['backend']} to request {device}, "
+    device = "Metal 4" if build["backend"] == "metal" else "HIP or CUDA"
+    print(f"Set FBT_BACKEND=auto to try {device} with CPU fallback, FBT_BACKEND={' or '.join(included)} to request {device}, "
           "or FBT_BACKEND=cpu to use CPU. Confirm the selected device and backend with fbt backend.")
     if build["backend"] == "metal":
         return
@@ -452,7 +453,8 @@ def backend_info(build: dict) -> None:
         paths.extend(Path(p) / "libamdhip64.so.6" for p in os.environ.get("LD_LIBRARY_PATH", "").split(":") if p)
         paths.append(Path("/opt/rocm/lib/libamdhip64.so.6"))
     runtime = next((p for p in paths if p.is_file()), None)
-    print(f"HIP runtime found at {runtime}" if runtime else "HIP 6 runtime not found in standard locations. Use CPU until verified.")
+    print(f"HIP runtime found at {runtime}" if runtime else "HIP 6 runtime not found in standard locations.")
+    print("CUDA needs an NVIDIA Pascal or newer GPU and its normal driver.")
 
 
 def process_name(value: str) -> str:

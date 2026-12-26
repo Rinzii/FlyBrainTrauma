@@ -22,6 +22,7 @@ if (WIN32)
     endif ()
 
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
     add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/EHsc>" /Z7 /Brepro)
     add_link_options(/Brepro /DEBUG:FULL /OPT:REF /OPT:ICF /PDBALTPATH:%_PDB%)
 endif ()

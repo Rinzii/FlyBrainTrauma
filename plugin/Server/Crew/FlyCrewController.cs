@@ -64,6 +64,9 @@ internal sealed class FlyCrewController : HumanAIController
         objective is AIObjectiveOperateItem operation && operation.GetActiveObjective() != operation ? station : null;
 
     public Character? Attacker => grudge > 0f ? assailant : null;
+    public bool Embattled => current is { Watching: false, Task: CrewTask.Combat or CrewTask.Defend or CrewTask.Retreat };
+    public Item? Gun => current is { Task: CrewTask.Defend, Target: Item station } ? station : null;
+    public Character? Quarry => current is { Task: CrewTask.Combat, Target: Character foe } ? foe : null;
     public Hull? Refuge => current is { Task: CrewTask.Retreat, Target: Hull room } ? room : null;
     public bool Crew => OnBoard && Character.IsOnPlayerTeam;
 
@@ -159,6 +162,7 @@ internal sealed class FlyCrewController : HumanAIController
         bool navigate = !inReach;
         if (next.Matches(current) && interact == Acting && navigate == Navigating)
         {
+            current = next;
             return;
         }
 
@@ -264,6 +268,7 @@ internal sealed class FlyCrewController : HumanAIController
             CrewTask.Operate when current.Value.Target is Item item && item.GetComponent<PowerContainer>() != null => "setchargepct",
             CrewTask.Operate or CrewTask.Shutdown => "operatereactor",
             CrewTask.Fetch => "getitem",
+            CrewTask.Follow => "follow",
             _ => "idle"
         }).ToIdentifier();
 

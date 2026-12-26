@@ -53,11 +53,11 @@ public sealed class DrivesTests
         const float duel = 0.9f;
         const float scuffle = 0.65f;
         const float helm = 0.85f;
-        Assert.InRange(Drives.Dread(0.5f, fighter: true, outmatched: false), 0f, duel - 0.4f);
-        Assert.InRange(Drives.Dread(0.25f, fighter: true, outmatched: false), duel, 1f);
-        Assert.InRange(Drives.Dread(0.5f, fighter: false, outmatched: false), 0f, scuffle);
-        Assert.InRange(Drives.Dread(0.35f, fighter: false, outmatched: false), helm, 1f);
-        Assert.Equal(1f, Drives.Dread(-0.4f, fighter: true, outmatched: true));
+        Assert.InRange(Drives.Dread(0.5f, fighter: true, odds: 1f), 0f, duel - 0.4f);
+        Assert.InRange(Drives.Dread(0.25f, fighter: true, odds: 1f), duel, 1f);
+        Assert.InRange(Drives.Dread(0.5f, fighter: false, odds: 1f), 0f, scuffle);
+        Assert.InRange(Drives.Dread(0.35f, fighter: false, odds: 1f), helm, 1f);
+        Assert.Equal(1f, Drives.Dread(-0.4f, fighter: true, odds: 0f));
     }
 
     [Fact]

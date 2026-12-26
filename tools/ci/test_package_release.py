@@ -206,6 +206,22 @@ class ReleaseTests(PackageFixture):
         with self.assertRaises(game_runtime.GameError):
             release.verify_native(path, "linux", "cpu")
 
+    def test_hip_packages_must_also_carry_the_nvidia_kernel(self):
+        path = self.root / "native.dll"
+        amd = b"hipblasSgemm gfx1030 fbt_advance_256 fbt_advance_512 fbt_advance_1024"
+        nvidia = b"cuModuleLoadData .target sm_60"
+        exports = ["Name: " + name for name in release.check_exports.declared(release.ROOT / "engine/include/fbt.h")]
+        for kernels, backend, problem in ((amd + nvidia, "hip", None), (b"", "cpu", None),
+                                          (amd, "hip", "CUDA"), (nvidia, "cpu", "CUDA"), (nvidia, "hip", "HIP")):
+            path.write_bytes(native_image("windows") + kernels)
+            with self.subTest(kernels=kernels, backend=backend), \
+                    patch.object(release, "inspect_binary", side_effect=[exports, ["Name: KERNEL32.DLL"]]):
+                if problem is None:
+                    release.verify_native(path, "windows", backend)
+                else:
+                    with self.assertRaisesRegex(ValueError, f"{problem} kernel mismatch"):
+                        release.verify_native(path, "windows", backend)
+
     def test_linux_rejects_embedded_search_path(self):
         path = self.root / "native.so"
         path.write_bytes(native_image("linux"))

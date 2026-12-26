@@ -55,11 +55,11 @@ public sealed class Drives
     public float Craving { get; private set; }
     public float Unease => Fatigue + Solitude + Boredom + Hunger + Craving;
 
-    public static float Dread(float health, bool fighter, bool outmatched)
+    public static float Dread(float health, bool fighter, float odds)
     {
         float injury = 1f - Math.Clamp(health, 0f, 1f);
         float dread = (fighter ? 0.2f : 0.35f) + 0.4f * injury + 2f * MathF.Max(0f, injury - 0.5f);
-        return MathF.Min(1f, dread + (outmatched ? 0.25f : 0f));
+        return MathF.Min(1f, dread + 0.5f * MathF.Max(0f, Odds.Even - odds));
     }
 
     public void Frighten(float shock) => Alarm = MathF.Max(Alarm, Math.Clamp(shock * (1.3f - 0.6f * Boldness), 0f, 1f));

@@ -10,6 +10,7 @@ namespace FlyBrainTrauma;
 internal static class CrewSenses
 {
     private const float FloodedPercent = 15f;
+    private const float LowAmmo = 20f;
     private const float ScanSeconds = 0.25f;
     private const float HeatMargin = 150f;
     private const float HeatDetour = 10000f;
@@ -91,6 +92,18 @@ internal static class CrewSenses
 
             ObserveCalls(bot, scene, goals);
             ObserveGuns(bot, scene, goals);
+            if (LooseSuit(bot, controller) is { } spare)
+            {
+                goals.Add(new(CrewTask.Undress, spare, 0.7f));
+            }
+
+            foreach (Item loader in scene.Loaders)
+            {
+                if (NeedsAmmo(bot, loader) && CrewScene.Aware(bot))
+                {
+                    goals.Add(new(CrewTask.Reload, loader, bot.IsSecurity ? 0.8f : 0.55f));
+                }
+            }
         }
 
         foreach (Gap gap in scene.Gaps)
@@ -188,23 +201,9 @@ internal static class CrewSenses
             Sense(CrewTask.Rescue, bot, 0.4f + 0.55f * (1f - AIObjectiveRescueAll.GetVitalityFactor(bot) / 100f));
         }
 
-        bool attacked = controller.Attacker is { } attacker && Intruder(bot, attacker);
         foreach (Character other in scene.People)
         {
-            if (!CrewScene.Visible(bot, other))
-            {
-                continue;
-            }
-
-            if (Intruder(bot, other))
-            {
-                Sense(CrewTask.Combat, other, bot.IsSecurity ? 0.9f : 0.65f);
-                if (other == controller.Attacker)
-                {
-                    attacked = false;
-                }
-            }
-            else if (Patient(bot, controller, other))
+            if (CrewScene.Visible(bot, other) && Patient(bot, controller, other))
             {
                 float injury = other.IsUnconscious ? 1f : 1f - AIObjectiveRescueAll.GetVitalityFactor(other) / 100f;
                 Sense(CrewTask.Rescue, other, bot.IsMedic ? 0.6f + 0.35f * injury : other.IsUnconscious ? 0.5f : 0.26f + 0.09f * injury,
@@ -212,9 +211,25 @@ internal static class CrewSenses
             }
         }
 
-        if (attacked)
+        var intruders = scene.People.FindAll(other => CrewScene.Visible(bot, other) && Intruder(bot, other));
+        if (controller.Attacker is { } attacker && Intruder(bot, attacker) && !intruders.Contains(attacker))
         {
-            Sense(CrewTask.Combat, controller.Attacker!, bot.IsSecurity ? 0.9f : 0.65f);
+            intruders.Add(attacker);
+        }
+
+        float resolve = bot.IsSecurity ? 0.9f : 0.65f;
+        if (controller.Crew)
+        {
+            resolve = Odds.Resolve(Muster.Chances(bot, scene, intruders), Arms.Ready(bot), bot.IsSecurity);
+            scene.Muster.Observe(bot, controller, intruders);
+            scene.Menaced = !controller.Ashore && (intruders.Count > 0 || scene.Intrusions.Count > 0 || scene.Muster.Stirred(bot, scene));
+            Arms.Offer(bot, controller, goals);
+            scene.Muster.Offer(bot, controller, intruders, goals);
+        }
+
+        foreach (Character intruder in intruders)
+        {
+            Sense(CrewTask.Combat, intruder, controller.Crew ? resolve + scene.Muster.Focus(intruder, bot, controller) : resolve);
         }
 
         void Sense(CrewTask task, ISpatialEntity target, float strength, string? backup = null)
@@ -302,6 +317,14 @@ internal static class CrewSenses
             }
 
             ObserveChores(bot, controller, goals);
+            foreach (var (station, gun) in scene.Guns)
+            {
+                if (CanGuard(bot, scene, station, gun) && !goals.Exists(goal => goal.Task == CrewTask.Defend && goal.Target == station))
+                {
+                    goals.Add(new(CrewTask.Defend, station, 0.9f, null, Deed.Watch));
+                }
+            }
+
             foreach (var reactor in scene.Reactors)
             {
                 if (CanWatch(bot, controller, reactor.Item))
@@ -391,31 +414,36 @@ internal static class CrewSenses
                     _ => null
                 };
 
-                goals.Add(new(CrewTask.Respond, room, equipped || suited ? 0.8f : expert is { } post && !scene.OnCall(post) ? 0.6f : 0.35f));
+                bool armed = report.Identifier == "reportintruders" && Arms.Ready(bot);
+                goals.Add(new(CrewTask.Respond, room, equipped || suited ? 0.8f : armed ? 0.7f : expert is { } post && !scene.OnCall(post) ? 0.6f : 0.35f));
             }
         }
     }
 
     private static void ObserveGuns(AICharacter bot, CrewScene scene, List<CrewGoal> goals)
     {
+        if (!bot.IsSecurity && scene.Heard.Exists(peer => FreeGunner(peer, bot, scene)))
+        {
+            return;
+        }
+
         foreach (var (station, gun) in scene.Guns)
         {
-            if (CanDefend(bot, scene, station, gun) && !goals.Exists(goal => goal.Task == CrewTask.Defend && goal.Target == station) &&
-                (bot.IsSecurity || !scene.SpecialistNear(station, "weapons")))
+            if (CanDefend(bot, scene, station, gun) && !goals.Exists(goal => goal.Task == CrewTask.Defend && goal.Target == station))
             {
-                goals.Add(new(CrewTask.Defend, station, bot.IsSecurity ? 0.9f : bot.IsCaptain || bot.IsAssistant || !scene.OnCall(Post.Security) ? 0.45f : 0.3f));
+                goals.Add(new(CrewTask.Defend, station, bot.IsSecurity || CrewScene.Visible(bot, station) ? 0.9f : 0.75f));
             }
         }
     }
 
+    private static bool FreeGunner(Character peer, AICharacter bot, CrewScene scene) => peer.IsSecurity && !Muster.Hurt(peer) &&
+        !scene.Muster.Breached(peer.CurrentHull, bot, scene) && peer.AIController is not FlyCrewController { Embattled: true } &&
+        !scene.Guns.Any(post => post.Station == peer.SelectedItem && scene.Besieged(post.Gun)) &&
+        (!peer.IsPlayer || scene.Guns.Any(post => post.Station.CurrentHull == peer.CurrentHull));
+
     private static void ObserveChores(AICharacter bot, FlyCrewController controller, List<CrewGoal> goals)
     {
         const int strays = 4;
-        if (LooseSuit(bot, controller) is { } suit)
-        {
-            goals.Add(new(CrewTask.Undress, suit, 0.7f));
-        }
-
         foreach (Item item in controller.Scene.Leftovers)
         {
             if (Misplaced(bot, controller, item))
@@ -424,14 +452,15 @@ internal static class CrewSenses
             }
         }
 
-        foreach (Item loader in controller.Scene.Loaders)
+        foreach (Item load in controller.Scene.Adrift)
         {
-            if (NeedsAmmo(bot, loader) && CrewScene.Visible(bot, loader))
+            if (Stray(bot, load) && (load.CurrentHull == bot.CurrentHull || controller.Scene.Routes.ContainsKey(load.CurrentHull)))
             {
-                goals.Add(new(CrewTask.Reload, loader, bot.IsSecurity ? 0.7f : 0.45f));
+                goals.Add(new(CrewTask.Tidy, load, bot.IsAssistant ? 0.7f : 0.6f));
             }
         }
 
+        Merge.Offer(bot, controller, goals);
         int found = 0;
         foreach (Item item in Item.CleanableItems)
         {
@@ -453,8 +482,11 @@ internal static class CrewSenses
         Stray(bot, item) || !item.Removed && item.ParentInventory == bot.Inventory && controller.Scene.Leftovers.Contains(item);
 
     private static bool NeedsAmmo(AICharacter bot, Item loader) => loader.Submarine == bot.Submarine &&
-        loader.GetComponent<ItemContainer>()?.Inventory is { } magazine && magazine.AllItems.All(shell => shell.Condition <= 0f) &&
-        loader.IsInteractable(bot) && !loader.IgnoreByAI(bot) && AIObjectiveLoadItems.IsValidTarget(loader, bot);
+        loader.GetComponent<ItemContainer>() is { } magazine && magazine.Inventory.AllItems.Sum(static shell => shell.ConditionPercentage) < LowAmmo * magazine.Capacity &&
+        loader.IsInteractable(bot) && !loader.IgnoreByAI(bot) && AIObjectiveLoadItems.IsValidTarget(loader, bot) &&
+        Item.ItemList.Any(shell => shell.Submarine == loader.Submarine && shell.ConditionPercentage >= CrewAction.FreshAmmo &&
+            shell.HasIdentifierOrTags(magazine.ContainableItemIdentifiers) && shell.Container?.HasTag(Tags.TurretAmmoSource) != true &&
+            (shell.GetRootInventoryOwner() is not Character bearer || bearer == bot) && shell.HasAccess(bot));
 
     private static Item? LooseSuit(AICharacter bot, FlyCrewController controller) =>
         !bot.InWater && !bot.IsClimbing && bot.CurrentHull is { IsWetRoom: false, OxygenPercentage: >= 40f, WaterPercentage: < 10f } room &&
@@ -468,9 +500,13 @@ internal static class CrewSenses
         item.CurrentHull is { IsWetRoom: false, FireSources.Count: 0 } room && (item.InWater || room.WaterPercentage > 5f) &&
         (!pump.IsOn || pump.FlowPercentage > -99.9f) && item.IsInteractable(bot) && !item.IgnoreByAI(bot);
 
-    private static bool CanDefend(AICharacter bot, CrewScene scene, Item station, Turret gun) => !station.Removed && !gun.Item.Removed &&
-        gun.Item.ConditionPercentage > 0f && station.Submarine == bot.Submarine && station.IsInteractable(bot) && !station.IgnoreByAI(bot) &&
-        scene.Besieged(gun);
+    private static bool CanMan(AICharacter bot, Item station, Turret gun) => !station.Removed && !gun.Item.Removed &&
+        gun.Item.ConditionPercentage > 0f && station.Submarine == bot.Submarine && station.IsInteractable(bot) && !station.IgnoreByAI(bot);
+
+    private static bool CanDefend(AICharacter bot, CrewScene scene, Item station, Turret gun) => CanMan(bot, station, gun) && scene.Besieged(gun);
+
+    private static bool CanGuard(AICharacter bot, CrewScene scene, Item station, Turret gun) => bot.IsSecurity && scene.Port == null &&
+        scene.Struck.Count == 0 && CanMan(bot, station, gun);
 
     public static bool Flooded(Hull room) => !room.IsWetRoom && room.WaterPercentage > FloodedPercent;
 
@@ -567,27 +603,23 @@ internal static class CrewSenses
             peril = MathF.Max(peril, controller.Dousing && !Frail(bot) ? 0.3f + 0.6f * injury : 0.7f + 0.3f * injury);
         }
 
-        foreach (Character other in controller.Scene.People)
-        {
-            if (other.CurrentHull == room && Intruder(bot, other) && CrewScene.Visible(bot, other))
-            {
-                peril = MathF.Max(peril, Drives.Dread(1f - injury, bot.IsSecurity, !other.IsWeak && !Armed(bot)));
-            }
-        }
-
-        return peril;
+        var intruders = controller.Scene.People.FindAll(other => CrewScene.Visible(bot, other) && Intruder(bot, other));
+        return intruders.Exists(other => other.CurrentHull == room)
+            ? MathF.Max(peril, Drives.Dread(1f - injury, bot.IsSecurity, Muster.Chances(bot, controller.Scene, intruders))) : peril;
     }
 
     public static bool Frail(AICharacter bot) => bot.Vitality < bot.MaxVitality * 0.5f;
-
-    private static bool Armed(AICharacter bot) =>
-        bot.Inventory?.FindItem(item => item.Components.Exists(part => part.CombatPriority > 0f && !part.IsEmpty(bot)), recursive: true) != null;
 
     private static Hull? Refuge(AICharacter bot, FlyCrewController controller)
     {
         if (controller.Refuge is { } chosen && chosen != bot.CurrentHull && Sheltered(bot, controller, chosen))
         {
             return chosen;
+        }
+
+        if (controller.Scene.Muster.Leader(bot, controller.Scene) is { CurrentHull: { } haven } && haven != bot.CurrentHull && Sheltered(bot, controller, haven))
+        {
+            return haven;
         }
 
         Hull? nearest = null;
@@ -607,7 +639,7 @@ internal static class CrewSenses
 
     private static bool Sheltered(AICharacter bot, FlyCrewController controller, Hull room) => !room.Removed && !room.IsWetRoom &&
         room.Submarine == bot.Submarine && controller.Scene.Routes.ContainsKey(room) && !controller.Scene.Avoids(room) &&
-        !controller.UnreachableHulls.Contains(room) &&
+        !controller.UnreachableHulls.Contains(room) && !controller.Scene.Muster.Contested(room, bot, controller.Scene) &&
         !controller.Scene.Burning.Any(source => Burns(source, room.WorldPosition, room));
 
     private static bool Free(Item suit) => !suit.Removed && suit.CurrentHull != null && suit.GetRootInventoryOwner() is not Character;
@@ -722,7 +754,8 @@ internal static class CrewSenses
     {
         CrewTask.Inspect or CrewTask.Retreat or CrewTask.Undress or CrewTask.Tidy or CrewTask.Defend or CrewTask.Drain or CrewTask.Reload or
             CrewTask.Respond or CrewTask.Errand => CrewScene.Aware(bot),
-        CrewTask.Wait or CrewTask.Follow or CrewTask.Operate or CrewTask.Fetch when goal.Order != null => CrewScene.Aware(bot),
+        CrewTask.Wait or CrewTask.Follow or CrewTask.Fetch => CrewScene.Aware(bot),
+        CrewTask.Operate when goal.Order != null => CrewScene.Aware(bot),
         CrewTask.Combat when bot.AIController is FlyCrewController { Attacker: { } attacker } && attacker == goal.Target => true,
         CrewTask.Fire => CrewScene.Aware(bot) && (VisibleFire(bot, (Hull)goal.Target) > 0f ||
             bot.AIController is FlyCrewController crew && crew.Scene.Burning.Contains((Hull)goal.Target)),
@@ -748,8 +781,9 @@ internal static class CrewSenses
         {
             CrewTask.Retreat => Sheltered(bot, controller, (Hull)goal.Target),
             CrewTask.Undress => LooseSuit(bot, controller) == goal.Target,
-            CrewTask.Tidy => Misplaced(bot, controller, (Item)goal.Target),
-            CrewTask.Defend => controller.Scene.Guns.Any(post => post.Station == goal.Target && CanDefend(bot, controller.Scene, post.Station, post.Gun)),
+            CrewTask.Tidy => Misplaced(bot, controller, (Item)goal.Target) || Merge.Unfinished(bot, controller, (Item)goal.Target),
+            CrewTask.Defend => controller.Scene.Guns.Any(post => post.Station == goal.Target && (CanDefend(bot, controller.Scene, post.Station, post.Gun) ||
+                goal.GunWatch && CanGuard(bot, controller.Scene, post.Station, post.Gun))),
             CrewTask.Drain => Flooding(bot, (Item)goal.Target),
             CrewTask.Reload => NeedsAmmo(bot, (Item)goal.Target),
             CrewTask.Respond => goal.Target is Hull { Removed: false } room &&
@@ -764,6 +798,9 @@ internal static class CrewSenses
             CrewTask.Repair => RepairableBy(bot, controller, (Item)goal.Target),
             CrewTask.Rescue => Patient(bot, controller, (Character)goal.Target),
             CrewTask.Combat => Intruder(bot, (Character)goal.Target),
+            CrewTask.Follow when goal.Order == null => controller.Scene.Muster.Leader(bot, controller.Scene) == goal.Target,
+            CrewTask.Wait when goal.Order == null => controller.Scene.Muster.Posted(bot, controller.Scene),
+            CrewTask.Fetch when goal.Order == null => Arms.Wanted(bot, controller, (Item)goal.Target),
             CrewTask.Follow => goal.Target is Character { IsDead: false, Enabled: true } && goal.Target != bot,
             CrewTask.Wait => goal.Target is not OrderTarget { Hull.Removed: true },
             CrewTask.Fetch => goal.Target is Item item && item.GetRootInventoryOwner() is not Character && item.IsInteractable(bot),
@@ -789,7 +826,7 @@ internal static class CrewSenses
         (CrewTask.Combat, Character { Removed: false } foe) => foe.IsDead || foe.IsUnconscious,
         (CrewTask.Drain, Item { Removed: false } item) => item.GetComponent<Pump>() is { IsOn: true, FlowPercentage: <= -99.9f },
         (CrewTask.Shutdown, Item { Removed: false } item) => item.GetComponent<Reactor>() is { PowerOn: false },
-        (CrewTask.Defend, Item { Removed: false }) => controller.Scene.Guns.All(post => post.Station != goal.Target || !controller.Scene.Besieged(post.Gun)),
+        (CrewTask.Defend, Item { Removed: false }) => !goal.GunWatch && controller.Scene.Guns.All(post => post.Station != goal.Target || !controller.Scene.Besieged(post.Gun)),
         _ => false
     };
 

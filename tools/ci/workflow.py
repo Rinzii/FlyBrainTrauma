@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -17,6 +18,11 @@ from release import PROJECT, VERSION_FIELDS, stamp_main, version_number
 
 AMD_SDK = "rocm_sdk_core-7.2.1-py3-none-win_amd64.whl"
 AMD_SHA256 = "f68989d48df71cbfc3cb68bf705dc37c0f56e9666feddb59a1a0f5ff7539fe1c"
+NVIDIA_TOOLS = {
+    "linux": ("cuda_nvcc-linux-x86_64-12.9.86-archive.tar.xz", "7a1a5b652e5ef85c82b721d10672fc9a2dbaab44e9bd3c65a69517bf53998c35"),
+    "win32": ("cuda_nvcc-windows-x86_64-12.9.86-archive.zip", "227b109663b5e57d2718bcabb24a4ba0d9d4e52d958e327dc476f7c28691be85"),
+}
+NVIDIA_CARDS = ("sm_60", "sm_75", "sm_86", "sm_89", "sm_120")
 
 
 def amd_compiler():
@@ -42,6 +48,30 @@ def windows_hip(probe=True):
 
     with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as stream:
         print(f"FBT_HIP_COMPILER={compiler}", file=stream)
+
+
+def nvidia_assembler():
+    name, checksum = NVIDIA_TOOLS[sys.platform]
+    platform = "windows-x86_64" if sys.platform == "win32" else "linux-x86_64"
+    url = f"https://developer.download.nvidia.com/compute/cuda/redist/cuda_nvcc/{platform}/{name}"
+    archive = bootstrap.download(name, url, checksum)
+    shutil.unpack_archive(archive, bootstrap.WORK, filter="data" if archive.suffix == ".xz" else None)
+    folder = name.removesuffix(".tar.xz").removesuffix(".zip")
+    return bootstrap.WORK / folder / "bin" / ("ptxas.exe" if sys.platform == "win32" else "ptxas")
+
+
+def cuda():
+    bootstrap.WORK.mkdir(parents=True, exist_ok=True)
+    compiler = bootstrap.cuda_compiler()
+    assembler = nvidia_assembler()
+    subprocess.run([sys.executable, "-I", "-B", "tools/scripts/build_kernel.py", compiler,
+                    "engine/src/sparse.cuda", bootstrap.WORK / "nvidia.inc"], check=True)
+    for card in NVIDIA_CARDS:
+        subprocess.run([assembler, "--gpu-name", card, "--output-file", bootstrap.WORK / f"{card}.cubin",
+                        bootstrap.WORK / "nvidia.ptx"], check=True)
+
+    with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as stream:
+        print(f"FBT_CUDA_COMPILER={compiler}", file=stream)
 
 
 def output(**values):
@@ -205,6 +235,7 @@ def review():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     operations = {"plan": plan, "workshop": lambda: plan(workshop=True), "stamp": stamp, "wait-for-steam": wait_for_steam,
-                  "review": review, "windows-hip": windows_hip, "windows-hip-compiler": lambda: windows_hip(probe=False)}
+                  "review": review, "windows-hip": windows_hip, "windows-hip-compiler": lambda: windows_hip(probe=False),
+                  "cuda": cuda}
     parser.add_argument("operation", choices=operations)
     operations[parser.parse_args().operation]()

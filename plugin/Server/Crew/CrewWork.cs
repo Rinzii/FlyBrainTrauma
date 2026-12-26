@@ -23,7 +23,8 @@ internal readonly record struct CrewGoal(CrewTask Task, ISpatialEntity Target, f
     public bool CanResume => Maintenance || Task == CrewTask.Rescue;
     public bool ReactorWork => Task == CrewTask.Operate && Target is Item item && item.GetComponent<Reactor>() != null;
     public bool Sailing => Task == CrewTask.Operate && Target is Item item && item.GetComponent<Steering>() != null;
-    public bool Watching => ReactorWork && Order == null && Strength < Volunteer;
+    public bool GunWatch => Task == CrewTask.Defend && Deed == Deed.Watch;
+    public bool Watching => GunWatch || ReactorWork && Order == null && Strength < Volunteer;
     public bool Meltdown => Task == CrewTask.Shutdown || ReactorWork && ((Item)Target).GetComponent<Reactor>().TemperatureCritical;
     public bool Stationed => Task is CrewTask.Follow or CrewTask.Wait;
     public bool Urgent => Task is CrewTask.Safety or CrewTask.Oxygen or CrewTask.DivingGear or CrewTask.Fire or CrewTask.Leak or CrewTask.Repair or CrewTask.Rescue or
@@ -34,11 +35,11 @@ internal readonly record struct CrewGoal(CrewTask Task, ISpatialEntity Target, f
     public Motive Motive => Order != null ? Motive.Obey : Task switch
     {
         CrewTask.Combat or CrewTask.Defend => Motive.Fight,
-        CrewTask.Safety or CrewTask.Retreat => Motive.Flee,
+        CrewTask.Safety or CrewTask.Retreat or CrewTask.Fetch => Motive.Flee,
         CrewTask.Rescue or CrewTask.Respond => Motive.Help,
         CrewTask.Tidy or CrewTask.Undress or CrewTask.Reload or CrewTask.Check => Motive.Chore,
         CrewTask.Inspect => Motive.Explore,
-        CrewTask.Socialize => Motive.Company,
+        CrewTask.Socialize or CrewTask.Follow => Motive.Company,
         CrewTask.Pastime => Deed is Deed.Rest or Deed.Laze ? Motive.Rest : Motive.Leisure,
         _ => Motive.Duty
     };
@@ -79,6 +80,7 @@ internal sealed partial class CrewWork
     private const ulong LongRetryUpdates = 3600;
     private const ulong VisitUpdates = 900;
     private const ulong CrossingUpdates = 3600;
+    private const ulong ShiftUpdates = 5400;
     private const ulong RememberUpdates = 1800;
     private const float Yield = 0.55f;
     private const float NoveltySeconds = 600f;
@@ -176,7 +178,7 @@ internal sealed partial class CrewWork
         {
             bool sated = mood.HasValue && !controller.Acting && !controller.Navigating;
             bool mended = goal is { Task: CrewTask.Repair, Target: Item { Removed: false, IsFullCondition: true } };
-            bool expired = goal.Idle && update >= visitUntil;
+            bool expired = (goal.Idle || goal.GunWatch) && update >= visitUntil;
             if (controller.Failed || controller.Finished || expired || sated || !Pursue(bot, controller, goal, update))
             {
                 bool lost = update - lastSeen > RememberUpdates;
@@ -185,7 +187,7 @@ internal sealed partial class CrewWork
                     controller.Scene.Repaired.Add((Item)goal.Target);
                 }
 
-                if (controller.Failed || expired || lost)
+                if (controller.Failed || expired && !goal.GunWatch || lost)
                 {
                     foresight.Finish(false, update, learning);
                 }
@@ -338,7 +340,11 @@ internal sealed partial class CrewWork
             controller.Scene.Repaired.Clear();
         }
 
-        if (goal.Idle)
+        if (goal.GunWatch)
+        {
+            visitUntil = update + ShiftUpdates;
+        }
+        else if (goal.Idle)
         {
             visitUntil = update + (goal.Target.Submarine == bot.Submarine ? VisitUpdates : CrossingUpdates);
         }
@@ -359,7 +365,7 @@ internal sealed partial class CrewWork
     }
 
     private Duty Need(AICharacter bot, FlyCrewController controller, CrewGoal goal) => goal.Task == CrewTask.Inspect && watch.Sweeping ? Duty.Search :
-        Optional(bot, goal) ? Duty.Spare : !controller.OnBoard ? Duty.Work : goal.Task switch
+        goal.Task == CrewTask.Undress || goal.Task == CrewTask.Reload && !yielded.Contains(goal.Key) ? Duty.Work : Optional(bot, goal) ? Duty.Spare : !controller.OnBoard ? Duty.Work : goal.Task switch
     {
         CrewTask.Oxygen => Duty.Air,
         CrewTask.DivingGear when CrewSenses.Scorching(bot) != null || CrewSenses.Dry(bot) => Duty.Hazard,
@@ -367,6 +373,9 @@ internal sealed partial class CrewWork
         _ when goal.Meltdown => Duty.Escape,
         CrewTask.Retreat => CrewSenses.Exposed(bot, controller) ? Duty.Escape : Duty.Shelter,
         CrewTask.Combat => Duty.Fight,
+        CrewTask.Respond when controller.Scene.Muster.Breached(goal.Target as Hull, bot, controller.Scene) => Duty.Breach,
+        CrewTask.Wait when goal.Order == null && controller.Scene.Muster.Breached(bot.CurrentHull, bot, controller.Scene) => Duty.Breach,
+        CrewTask.Fetch or CrewTask.Follow or CrewTask.Wait when goal.Order == null => Duty.Fight,
         CrewTask.Fire => Duty.Hazard,
         CrewTask.Leak when goal.HullBreach => Duty.Breach,
         CrewTask.Rescue when goal.Target == bot && bot.IsMedic && CrewSenses.Frail(bot) => Duty.Casualty,
@@ -377,7 +386,7 @@ internal sealed partial class CrewWork
         CrewTask.Respond when bot.IsMechanic && goal.Target is Hull room && controller.Scene.Struck.ContainsKey(room) => Duty.Breach,
         CrewTask.Respond when bot.IsMedic && goal.Target is Hull ward && controller.Scene.Casualties.Contains(ward) => Duty.Casualty,
         _ when goal.Order != null => Duty.Order,
-        CrewTask.Defend => Duty.Guns,
+        CrewTask.Defend => bot.IsSecurity ? Duty.Guns : Duty.Relief,
         _ when goal.Sailing => Duty.Helm,
         CrewTask.Leak or CrewTask.Repair or CrewTask.Drain or CrewTask.Respond or CrewTask.Prune => Duty.Work,
         _ => Duty.Routine
@@ -386,7 +395,8 @@ internal sealed partial class CrewWork
     private bool Admits(AICharacter bot, FlyCrewController controller, CrewGoal goal) => (Need(bot, controller, goal) & watch.Open) != 0;
 
     private static bool Invaded(AICharacter bot, FlyCrewController controller, CrewGoal goal) =>
-        bot.IsSecurity && goal is { Task: CrewTask.Respond, Target: Hull room } && controller.Scene.Intrusions.Contains(room);
+        goal is { Task: CrewTask.Respond, Target: Hull room } && (bot.IsSecurity || Arms.Ready(bot)) &&
+        (controller.Scene.Intrusions.Contains(room) || controller.Scene.Muster.Contested(room, bot, controller.Scene));
 
     private static bool Expert(AICharacter bot, CrewGoal goal) => goal.Task is CrewTask.Defend or CrewTask.Rescue && CrewSenses.Skilled(bot, goal);
 
@@ -412,7 +422,9 @@ internal sealed partial class CrewWork
             CrewTask.Retreat when held.Task == CrewTask.DivingGear => CrewSenses.Scorching(bot) != null,
             CrewTask.Retreat => held.Task != CrewTask.Fire || CrewSenses.Exposed(bot, controller) || CrewSenses.Frail(bot),
             CrewTask.Combat => held.Task != CrewTask.Retreat,
-            CrewTask.Defend when bot.IsSecurity => held is { Maintenance: true, Order: null },
+            CrewTask.Fetch or CrewTask.Follow or CrewTask.Wait when candidate.Order == null => held.Order == null &&
+                (held.Maintenance || held.Spare || held.Task is CrewTask.Operate or CrewTask.Drain or CrewTask.Respond),
+            CrewTask.Defend => !candidate.Watching && held is { Maintenance: true, Order: null } or { Spare: true } or { Watching: true },
             CrewTask.Respond when Invaded(bot, controller, candidate) => held.Maintenance,
             CrewTask.Operate when candidate.Sailing && candidate.Order == null => held is { Maintenance: true, Order: null },
             CrewTask.Leak => candidate.HullBreach && held.Maintenance && !held.HullBreach,

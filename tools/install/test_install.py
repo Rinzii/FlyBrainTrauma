@@ -187,6 +187,16 @@ class InstallerTests(unittest.TestCase):
             install.backend_info({"backend": "cpu"})
             self.assertIn("CPU only", output.getvalue())
 
+    def test_hip_package_offers_cuda_too(self):
+        for requested in ("hip", "cuda", "auto", "metal"):
+            with self.subTest(requested=requested), patch.dict(os.environ, {"FBT_BACKEND": requested}), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                install.backend_info({"backend": "hip"})
+                text = output.getvalue()
+                self.assertIn("FBT_BACKEND=hip or cuda", text)
+                self.assertIn("NVIDIA", text)
+                self.assertEqual("does not include" in text, requested == "metal")
+
     def test_merged_release_requires_exact_client_and_server_entries(self):
         info = self.root / "FlyBrainTrauma/PluginInfo.xml"
         xml = info.read_text()

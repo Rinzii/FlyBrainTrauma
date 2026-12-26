@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.Linq;
 using Barotrauma;
 using Barotrauma.Items.Components;
 using FarseerPhysics;
@@ -9,6 +10,7 @@ namespace FlyBrainTrauma;
 
 internal static class CrewAction
 {
+    public const float FreshAmmo = 25f;
     private const float LowOxygenPercent = 10f;
 
     private sealed class ReplaceTank(Character bot, ItemContainer gear, AIObjectiveManager manager)
@@ -134,8 +136,9 @@ internal static class CrewAction
                 Recharge(bot, manager, crew, battery),
             (CrewTask.Shutdown, Item item) when item.GetComponent<Reactor>() is { } reactor =>
                 new AIObjectiveOperateItem(reactor, bot, manager, "shutdown".ToIdentifier(), requireEquip: false) { Override = false },
-            (CrewTask.Fetch, Item item) => new AIObjectiveGetItem(bot, item, manager, equip: false) { MustBeSpecificItem = true },
+            (CrewTask.Fetch, Item item) => new AIObjectiveGetItem(bot, item, manager, equip: goal.Order == null) { MustBeSpecificItem = true },
             (CrewTask.Undress, Item suit) => new Stow(bot, suit, manager),
+            (CrewTask.Tidy, Item item) when bot.AIController is FlyCrewController crew && Merge.Partner(bot, crew, item) != null => new Merge(bot, item, manager),
             (CrewTask.Tidy, Item item) when item.ParentInventory == bot.Inventory => new Stow(bot, item, manager),
             (CrewTask.Tidy, Item item) => new AIObjectiveCleanupItem(item, bot, manager),
             (CrewTask.Defend, Item station) => Defend(bot, manager, station),
@@ -177,6 +180,10 @@ internal static class CrewAction
         {
             Equip = true,
             AllowToFindDivingGear = false,
+            ConditionLevel = FreshAmmo,
+            ItemCount = loader.Inventory.AllItems.Count(static shell => shell.ConditionPercentage >= FreshAmmo) + 1,
+            RemoveExistingWhenNecessary = true,
+            StoreRemovedItems = true,
             GetItemFetchPriority = shell => shell.Container?.HasTag(Tags.TurretAmmoSource) == true ? 0f : 1f
         };
 

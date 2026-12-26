@@ -165,6 +165,8 @@ def verify_native(path: Path, platform: str, backend: str):
     else:
         for marker in (b"hipblasSgemm", b"gfx1030", b"fbt_advance_256", b"fbt_advance_512", b"fbt_advance_1024"):
             require((marker in image) == (backend == "hip"), "HIP kernel mismatch")
+        for marker in (b"cuModuleLoadData", b".target sm_60"):
+            require((marker in image) == (backend == "hip"), "CUDA kernel mismatch")
 
 
 def validate_mod(mods: Path, build: dict, digests: dict) -> Path:

@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -78,6 +79,44 @@ class WorkflowTests(unittest.TestCase):
                 patch.object(workflow.bootstrap, "hip_compiler", return_value=Path("clang++")), \
                 self.assertRaises(subprocess.CalledProcessError):
             workflow.windows_hip()
+        self.assertFalse(self.outputs.exists())
+
+    def test_nvidia_kernel_is_assembled_for_every_card_before_the_build_uses_it(self):
+        root = self.outputs.parent
+        os.environ["GITHUB_ENV"] = str(self.outputs)
+        for platform, packed, tool in (("linux", "xztar", "ptxas"), ("win32", "zip", "ptxas.exe")):
+            name, checksum = workflow.NVIDIA_TOOLS[platform]
+            folder = name.removesuffix(".tar.xz").removesuffix(".zip")
+            staged = root / f"staged-{platform}"
+            (staged / folder / "bin").mkdir(parents=True)
+            (staged / folder / "bin" / tool).write_text(tool)
+            archive = Path(shutil.make_archive(root / folder, packed, staged))
+            self.ancestry.reset_mock()
+            with self.subTest(platform), patch.object(sys, "platform", platform), \
+                    patch.object(workflow.bootstrap, "WORK", root / platform), \
+                    patch.object(workflow.bootstrap, "cuda_compiler", return_value=Path("nvidia")), \
+                    patch.object(workflow.bootstrap, "download", return_value=archive) as download:
+                workflow.cuda()
+                self.assertEqual(download.call_args.args[0], name)
+                self.assertEqual(download.call_args.args[2], checksum)
+                assembler = root / platform / folder / "bin" / tool
+                self.assertEqual(assembler.read_text(), tool)
+                build, *checks = [call.args[0] for call in self.ancestry.call_args_list]
+                self.assertEqual(build[3:], ["tools/scripts/build_kernel.py", Path("nvidia"),
+                                             "engine/src/sparse.cuda", root / platform / "nvidia.inc"])
+                self.assertEqual([check[:3] for check in checks],
+                                 [[assembler, "--gpu-name", card] for card in workflow.NVIDIA_CARDS])
+                self.assertTrue(all(check[-1] == root / platform / "nvidia.ptx" for check in checks))
+        self.assertEqual(self.outputs.read_text(), "FBT_CUDA_COMPILER=nvidia\n" * 2)
+
+    def test_rejected_nvidia_kernel_does_not_export_a_compiler(self):
+        os.environ["GITHUB_ENV"] = str(self.outputs)
+        self.ancestry.side_effect = [None, subprocess.CalledProcessError(1, "ptxas")]
+        with patch.object(workflow.bootstrap, "WORK", self.outputs.parent), \
+                patch.object(workflow.bootstrap, "cuda_compiler", return_value=Path("nvidia")), \
+                patch.object(workflow, "nvidia_assembler", return_value=Path("ptxas")), \
+                self.assertRaises(subprocess.CalledProcessError):
+            workflow.cuda()
         self.assertFalse(self.outputs.exists())
 
     def test_tag_uses_the_licensed_x64_mac_by_default(self):

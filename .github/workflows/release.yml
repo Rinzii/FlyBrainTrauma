@@ -75,6 +75,9 @@ jobs:
       - name: Compile and link a gfx1030 kernel with AMD Clang
         if: matrix.target == 'windows-x64-hip'
         run: python -I -B tools/ci/workflow.py windows-hip
+      - name: Set up CUDA and check the NVIDIA kernel
+        if: endsWith(matrix.target, '-hip')
+        run: python -I -B tools/ci/workflow.py cuda
       - name: Build and test the licensed plugins
         env:
           HARDWARE: ${{ matrix.hardware && 'true' || 'false' }}

@@ -12,6 +12,9 @@ public sealed class WatchTests
     [InlineData(Duty.Air | Duty.Escape | Duty.Fight | Duty.Order, Duty.Air)]
     [InlineData(Duty.Escape | Duty.Fight | Duty.Order | Duty.Work, Duty.Escape)]
     [InlineData(Duty.Order | Duty.Guns | Duty.Helm | Duty.Work, Duty.Order)]
+    [InlineData(Duty.Order | Duty.Relief, Duty.Order)]
+    [InlineData(Duty.Work | Duty.Relief | Duty.Routine, Duty.Guns | Duty.Helm | Duty.Work | Duty.Search)]
+    [InlineData(Duty.Relief | Duty.Routine | Duty.Spare, Duty.Relief | Duty.Routine)]
     [InlineData(Duty.Routine | Duty.Spare, Duty.Routine)]
     [InlineData(Duty.Spare, Duty.Spare)]
     [InlineData(Duty.None, Duty.Spare)]
@@ -39,18 +42,25 @@ public sealed class WatchTests
     }
 
     [Theory]
-    [InlineData(Post.Security, Duty.Guns, true)]
+    [InlineData(Post.Security, Duty.Guns, false)]
     [InlineData(Post.Captain, Duty.Helm, true)]
     [InlineData(Post.Security, Duty.Helm, false)]
     [InlineData(Post.Captain, Duty.Guns, false)]
     [InlineData(Post.Mechanic, Duty.Guns, false)]
     [InlineData(Post.Medic, Duty.Guns, false)]
     [InlineData(Post.Hand, Duty.Helm, false)]
-    public void ABreachDoesNotTakeAwayAPostsOwnStation(Post post, Duty station, bool kept)
+    public void ABreachPullsSecurityOffTheGunsButNotTheCaptainOffTheHelm(Post post, Duty station, bool kept)
     {
         Duty open = new Watch(post).Stand(Duty.Breach | station, Step);
         Assert.True(open.HasFlag(Duty.Breach));
         Assert.Equal(kept, open.HasFlag(station));
+    }
+
+    [Fact]
+    public void SecurityKeepsTheGunsThroughAFightWithoutABreach()
+    {
+        Assert.True(new Watch(Post.Security).Stand(Duty.Fight | Duty.Guns, Step).HasFlag(Duty.Guns));
+        Assert.False(new Watch(Post.Mechanic).Stand(Duty.Fight | Duty.Relief, Step).HasFlag(Duty.Relief));
     }
 
     [Fact]

@@ -118,6 +118,11 @@ jobs:
       - name: Set up AMD Clang
         if: runner.os == 'Windows'
         run: python -IB tools/ci/workflow.py windows-hip-compiler
+      - name: Set up CUDA and check the NVIDIA kernel
+        if: runner.os != 'macOS'
+        env:
+          FBT_CUDA_COMPILER: ${{ runner.os == 'Windows' && 'C:\Program Files\LLVM\bin\clang++.exe' || 'clang++' }}
+        run: python -IB tools/ci/workflow.py cuda
       - name: Install SteamCMD runtime
         if: runner.os == 'Linux'
         run: sudo apt-get install -y --no-install-recommends lib32gcc-s1 lib32stdc++6
@@ -145,7 +150,6 @@ jobs:
       - name: Build both plugins and package each target
         env:
           GAME_DIR: ${{ steps.resume.outputs.game || steps.game.outputs.game }}
-          FBT_CUDA_COMPILER: ${{ runner.os == 'Windows' && 'C:\Program Files\LLVM\bin\clang++.exe' || 'clang++' }}
         run: |
           python -IB tools/ci/workflow.py stamp
           for target in $TARGETS; do

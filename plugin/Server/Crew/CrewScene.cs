@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Barotrauma;
 using Barotrauma.Items.Components;
 using Barotrauma.Networking;
@@ -18,7 +19,11 @@ internal sealed class CrewIndex
     public readonly List<Item> Loaders = new();
     public readonly List<Item> Suits = new();
     public readonly HashSet<Hull> PumpRooms = new();
-    public readonly List<(Gap Hole, double Until)> Strikes = new();
+    public readonly List<(Gap Hole, double Until, bool Bitten)> Strikes = new();
+    public readonly List<Item> Weapons = new();
+    public readonly List<Item> Adrift = new();
+    public readonly List<Item> Partials = new();
+    public readonly Muster Muster = new();
     public readonly CrewBids Bids = new();
     public readonly Dictionary<Character, float> Alarms = new();
     public readonly Dictionary<PowerContainer, float> ChargeRates = new();
@@ -33,6 +38,13 @@ internal sealed class CrewIndex
     private const double ThreatSeconds = 8;
     private const double StrikeSeconds = 1;
     private const float StrikeSize = 0.05f;
+    private const float BiteRange = 700f;
+    private const double UntouchedSeconds = 120;
+    private const float Nudge = 50f;
+    private static readonly Identifier Crate = "crate".ToIdentifier();
+    private static readonly Identifier CrateRack = "cargocontainer".ToIdentifier();
+    private static readonly Identifier SuitRack = "divingsuitcontainer".ToIdentifier();
+    private readonly Dictionary<Item, (Vector2 Place, double Since)> resting = new();
     private readonly Dictionary<Turret, double> besieged = new();
     private readonly Dictionary<Gap, float> holes = new();
     private int surveys;
@@ -189,14 +201,55 @@ internal sealed class CrewIndex
     private void SurveySuits()
     {
         Suits.Clear();
+        Weapons.Clear();
         foreach (Item item in Item.ItemList)
         {
-            if (item.HasTag(Tags.HeavyDivingGear) && item.Submarine == Submarine.MainSub)
+            if (item.Submarine != Submarine.MainSub)
+            {
+                continue;
+            }
+
+            if (item.HasTag(Tags.HeavyDivingGear))
             {
                 Suits.Add(item);
             }
+            else if (Arms.Is(item))
+            {
+                Weapons.Add(item);
+            }
         }
     }
+
+    private void SurveyAdrift()
+    {
+        Adrift.Clear();
+        Partials.Clear();
+        Partials.AddRange(Item.ItemList.Where(static item => item.Submarine == Submarine.MainSub && Merge.Partial(item)));
+        var loose = Item.ItemList.Where(static item => item.Submarine == Submarine.MainSub && item.ParentInventory == null &&
+            (item.HasTag(Crate) || item.HasTag(Tags.HeavyDivingGear))).ToList();
+        foreach (Item moved in resting.Keys.Except(loose).ToList())
+        {
+            resting.Remove(moved);
+        }
+
+        foreach (Item load in loose)
+        {
+            var home = load.HasTag(Crate) ? CrateRack : SuitRack;
+            if (!resting.TryGetValue(load, out var rest) || Vector2.DistanceSquared(rest.Place, load.Position) > Nudge * Nudge ||
+                Character.CharacterList.Exists(person => person.SelectedItem == load))
+            {
+                resting[load] = (load.Position, Timing.TotalTime);
+            }
+            else if (Timing.TotalTime - rest.Since >= UntouchedSeconds && Item.ContainerItems.Any(rack => rack.Submarine == load.Submarine &&
+                rack.HasTag(home) && rack.GetComponent<ItemContainer>()?.Inventory.CanBePut(load) == true))
+            {
+                Adrift.Add(load);
+            }
+        }
+    }
+
+    private static bool Bitten(Gap hole) => Character.CharacterList.Exists(beast => beast is { IsHuman: false, IsPet: false, IsDead: false, Enabled: true } &&
+        beast.TeamID != hole.Submarine.TeamID && Vector2.DistanceSquared(beast.WorldPosition, hole.WorldPosition) < BiteRange * BiteRange);
 
     private void IndexStrikes()
     {
@@ -211,7 +264,7 @@ internal sealed class CrewIndex
             float known = holes.GetValueOrDefault(gap);
             if (gap.Open > known + StrikeSize)
             {
-                Strikes.Add((gap, Timing.TotalTime + StrikeSeconds));
+                Strikes.Add((gap, Timing.TotalTime + StrikeSeconds, Bitten(gap)));
                 holes[gap] = gap.Open;
             }
             else if (gap.Open < known)
@@ -235,6 +288,7 @@ internal sealed class CrewIndex
         {
             SurveyGuns();
             SurveySuits();
+            SurveyAdrift();
             SurveyProps();
         }
 
@@ -288,6 +342,11 @@ internal sealed class CrewIndex
         Guns.Clear();
         Loaders.Clear();
         Suits.Clear();
+        Weapons.Clear();
+        Adrift.Clear();
+        Partials.Clear();
+        resting.Clear();
+        Muster.Clear();
         PumpRooms.Clear();
         Strikes.Clear();
         Bids.Clear();
@@ -309,6 +368,7 @@ internal sealed class CrewScene(AICharacter observer, CrewIndex index)
     private readonly List<Character> people = new();
     private readonly List<Item> items = new();
     private const float BerthReach = 5000f;
+    private const float HandoverRange = 150f;
     private const ulong WarnUpdates = 1200;
     private const ulong StrikeUpdates = 3600;
     private const float ImpactRange = 2000f;
@@ -320,6 +380,7 @@ internal sealed class CrewScene(AICharacter observer, CrewIndex index)
     private readonly Dictionary<Hull, float> routes = new();
     private readonly Queue<Hull> frontier = new();
     private readonly HashSet<Post> reachable = new();
+    private readonly List<Character> heard = new();
     private Submarine? surveyed;
     private ulong refreshed;
     private ulong floodUntil;
@@ -358,6 +419,12 @@ internal sealed class CrewScene(AICharacter observer, CrewIndex index)
     public Hull? Trouble => index.Trouble;
     public ulong? LastCrossing { get; private set; }
     public IReadOnlyList<Item> Suits => index.Suits;
+    public IReadOnlyList<Item> Weapons => index.Weapons;
+    public IReadOnlyList<Item> Adrift => index.Adrift;
+    public IReadOnlyList<Item> Partials => index.Partials;
+    public Muster Muster => index.Muster;
+    public List<Character> Heard => heard;
+    public bool Menaced { get; set; }
     public int UnsuitedWelders { get; private set; }
     public IReadOnlySet<Hull> PumpRooms => index.PumpRooms;
     public Dictionary<PowerContainer, float> ChargeRates => index.ChargeRates;
@@ -528,6 +595,7 @@ internal sealed class CrewScene(AICharacter observer, CrewIndex index)
         gaps.Clear();
         Collect(controller.ObjectiveManager.Objectives);
         reachable.Clear();
+        heard.Clear();
         UnsuitedWelders = 0;
         foreach (Character peer in Character.CharacterList)
         {
@@ -536,6 +604,7 @@ internal sealed class CrewScene(AICharacter observer, CrewIndex index)
                 continue;
             }
 
+            heard.Add(peer);
             reachable.Add(CrewSenses.Station(peer));
             if (CrewSenses.Welder(peer) && !HumanAIController.HasDivingSuit(peer))
             {
@@ -703,7 +772,7 @@ internal sealed class CrewScene(AICharacter observer, CrewIndex index)
             return;
         }
 
-        foreach (var (hole, _) in index.Strikes)
+        foreach (var (hole, _, bitten) in index.Strikes)
         {
             if (hole.Removed || hole.Submarine != observer.Submarine || hole.FlowTargetHull is not { } source ||
                 room.GetApproximateDistance(observer.WorldPosition, hole.WorldPosition, source, ImpactRange, distanceMultiplierPerClosedDoor: 2f) > ImpactRange)
@@ -714,6 +783,11 @@ internal sealed class CrewScene(AICharacter observer, CrewIndex index)
             if (source != room)
             {
                 Struck[source] = update + StrikeUpdates;
+            }
+
+            if (bitten && observer.IsOnPlayerTeam)
+            {
+                Muster.Breach(observer, source);
             }
 
             if (hole.Open > Breach)
@@ -844,6 +918,13 @@ internal sealed class CrewScene(AICharacter observer, CrewIndex index)
         if (goal is { Task: CrewTask.Defend, Target: Item periscope } &&
             periscope.GetComponent<Controller>()?.User is { } gunner && gunner != observer && Aware(gunner) &&
             (!observer.IsSecurity || gunner.IsSecurity || gunner.IsPlayer))
+        {
+            return true;
+        }
+
+        if (goal.Task == CrewTask.Defend && !observer.IsSecurity && Character.CharacterList.Exists(peer => peer.IsSecurity && peer.TeamID == observer.TeamID &&
+            Aware(peer) && peer.AIController is FlyCrewController guard && guard.Gun == goal.Target &&
+            Vector2.DistanceSquared(peer.WorldPosition, goal.Target.WorldPosition) < HandoverRange * HandoverRange))
         {
             return true;
         }

@@ -20,6 +20,7 @@ public enum Duty
     Search = 1 << 11,
     Routine = 1 << 12,
     Spare = 1 << 13,
+    Relief = 1 << 14,
 }
 
 public enum Post
@@ -62,7 +63,7 @@ public sealed class Watch
         plan.Root.Add("escape", static watch => watch.Has(Duty.Escape), static watch => watch.Open = Duty.Escape);
 
         var alarm = plan.Root.Add("alarm", static watch => watch.Has(Alarm));
-        alarm.Add("battle stations", static watch => watch.Holds(Post.Security, Duty.Guns), static watch => watch.Open = Alarm | Duty.Guns);
+        alarm.Add("battle stations", static watch => watch.Holds(Post.Security, Duty.Guns) && !watch.Has(Duty.Breach), static watch => watch.Open = Alarm | Duty.Guns);
         alarm.Add("under way", static watch => watch.Holds(Post.Captain, Duty.Helm), static watch => watch.Open = Alarm | Duty.Helm);
         alarm.Add("contain", enter: static watch => watch.Open = Alarm);
 
@@ -72,6 +73,7 @@ public sealed class Watch
         station.Add("sweep", static watch => watch.Sweeping && watch.Has(Duty.Search));
         station.Add("work");
 
+        plan.Root.Add("relief", static watch => watch.Has(Duty.Relief), static watch => watch.Open = Duty.Relief | Duty.Routine);
         plan.Root.Add("routine", static watch => watch.Has(Duty.Routine), static watch => watch.Open = Duty.Routine);
         plan.Root.Add("spare", enter: static watch => watch.Open = Duty.Spare);
         return plan;

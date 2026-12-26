@@ -27,6 +27,16 @@ namespace
 
         return cell;
     }
+
+    fbt::Cell holding(float voltage, float current, std::uint32_t state = fbt::listed_bit)
+    {
+        fbt::Cell cell{};
+        cell.voltage = voltage;
+        cell.current = current;
+        cell.state   = state;
+
+        return cell;
+    }
 }
 
 TEST(Neuron, FiresOnTheStepItsInputArrives)
@@ -54,16 +64,16 @@ TEST(Neuron, HoldsInputThatArrivesWhileItRecovers)
 TEST(Neuron, SettlesOnceItIsQuietWithNothingWaiting)
 {
     const auto settles = [](fbt::Cell cell) { return fbt::settle(cell, fbt::model::dynamics); };
-    EXPECT_TRUE(settles({.voltage = 0.02f, .current = -0.02f, .state = fbt::listed_bit}));
-    EXPECT_FALSE(settles({.voltage = 0.021f, .state = fbt::listed_bit}));
-    EXPECT_FALSE(settles({.current = -0.021f, .state = fbt::listed_bit}));
-    EXPECT_FALSE(settles({.state = fbt::listed_bit | 1u}));
+    EXPECT_TRUE(settles(holding(0.02f, -0.02f)));
+    EXPECT_FALSE(settles(holding(0.021f, 0.0f)));
+    EXPECT_FALSE(settles(holding(0.0f, -0.021f)));
+    EXPECT_FALSE(settles(holding(0.0f, 0.0f, fbt::listed_bit | 1u)));
     EXPECT_FALSE(settles(arriving(3, -1)));
 }
 
 TEST(Neuron, NoSliceIsLongEnoughForACurrentToTurnSubnormal)
 {
-    fbt::Cell cell{.voltage = 1.0f, .current = fbt::model::dynamics.faint, .state = fbt::listed_bit};
+    auto cell = holding(1.0f, fbt::model::dynamics.faint);
     ASSERT_FALSE(fbt::settle(cell, fbt::model::dynamics));
     EXPECT_EQ(cell.current, 0.0f);
 

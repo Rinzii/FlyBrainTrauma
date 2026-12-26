@@ -311,6 +311,7 @@ def notes(version, revision, local, packages):
         lines.append("Mac packages require macOS 27 or newer.")
     if any(build["backend"] == "hip" for build in packages.values()):
         lines.append("HIP acceleration requires an AMD gfx1030 GPU with a compatible driver and HIP 6 runtime.")
+        lines.append("CUDA acceleration requires an NVIDIA Pascal or newer GPU with a compatible driver.")
 
     lines.extend(["", "See README.md for installation instructions and NOTICE for third-party licenses.", ""])
 
